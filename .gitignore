@@ -1,0 +1,28 @@
+# === BẢO MẬT: TUYỆT ĐỐI KHÔNG COMMIT API KEY / SECRETS ===
+api-keys.json
+*api*key*
+*secret*
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+
+# === DỮ LIỆU CHẠY BATCH, KẾT QUẢ NỘP BÀI & FILE NẶNG ===
+kit/jobs/
+kit/tasks/
+*.zip
+*.tar.gz
+*.tgz
+
+# === MÔI TRƯỜNG PYTHON & FILE TẠM ===
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.DS_Store
+Thumbs.db
