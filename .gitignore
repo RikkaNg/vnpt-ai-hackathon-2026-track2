@@ -12,6 +12,8 @@ api-keys.json
 # === DỮ LIỆU CHẠY BATCH, KẾT QUẢ NỘP BÀI & FILE NẶNG ===
 kit/jobs/
 kit/tasks/
+kit/build/
+dist/
 *.zip
 *.tar.gz
 *.tgz

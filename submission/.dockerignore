@@ -1,0 +1,18 @@
+# Loại bỏ bytecode, file bí mật, file đóng gói và file tạm khỏi build context
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.env
+.env.*
+api-keys.json
+*.zip
+*.tar
+*.tar.gz
+.git/
+.venv/
+.DS_Store
+Thumbs.db
+bao_cao_ky_thuat.pdf
+README.md
+submission.json

@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Báo cáo kỹ thuật — VNPT AI Hackathon 2026 (Track 2: The Builder)</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 12mm 13mm 13mm 13mm;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: "Segoe UI", Arial, "Helvetica Neue", sans-serif;
+      font-size: 9.1pt;
+      line-height: 1.36;
+      color: #1e293b;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+    }
+
+    /* Header banner */
+    .doc-header {
+      border-bottom: 2.5px solid #005baa;
+      padding-bottom: 7px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+    }
+
+    .doc-header .kicker {
+      font-size: 8pt;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+      color: #005baa;
+      margin-bottom: 2px;
+    }
+
+    .doc-header h1 {
+      font-size: 15pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 0 0 2px 0;
+      line-height: 1.15;
+    }
+
+    .doc-header .subtitle {
+      font-size: 8.8pt;
+      color: #475569;
+      margin: 0;
+    }
+
+    .doc-header .badge-box {
+      text-align: right;
+      font-size: 8pt;
+      color: #334155;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 5px 9px;
+      white-space: nowrap;
+    }
+
+    .doc-header .badge-box strong {
+      color: #005baa;
+      display: block;
+      font-size: 8.6pt;
+    }
+
+    /* Section headings */
+    h2 {
+      font-size: 10.8pt;
+      font-weight: 700;
+      color: #005baa;
+      border-left: 4px solid #005baa;
+      padding-left: 8px;
+      margin: 10px 0 5px 0;
+      page-break-after: avoid;
+    }
+
+    h3 {
+      font-size: 9.4pt;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 8px 0 3px 0;
+      page-break-after: avoid;
+    }
+
+    p {
+      margin: 0 0 5px 0;
+      text-align: justify;
+    }
+
+    ul, ol {
+      margin: 2px 0 6px 0;
+      padding-left: 17px;
+    }
+
+    li {
+      margin-bottom: 2.5px;
+    }
+
+    code {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 8.2pt;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 0.5px 3px;
+      border-radius: 3px;
+    }
+
+    th code {
+      background: rgba(255, 255, 255, 0.2);
+      color: #ffffff;
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 5px 0 7px 0;
+      font-size: 8.4pt;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    tr {
+      page-break-inside: avoid;
+    }
+
+    th {
+      background: #005baa;
+      color: #ffffff;
+      font-weight: 600;
+      text-align: left;
+      padding: 4.5px 6px;
+      border: 1px solid #004c8f;
+    }
+
+    td {
+      padding: 4px 6px;
+      border: 1px solid #cbd5e1;
+      vertical-align: top;
+    }
+
+    tr:nth-child(even) td {
+      background: #f8fafc;
+    }
+
+    /* Placeholders to fill before final submission */
+    .todo {
+      display: inline-block;
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px dashed #d97706;
+      border-radius: 3px;
+      padding: 0px 4px;
+      font-weight: 600;
+      font-size: 8.6pt;
+    }
+
+    /* Callout boxes */
+    .callout {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-left: 4px solid #0284c7;
+      border-radius: 4px;
+      padding: 7px 10px;
+      margin: 7px 0 9px 0;
+      font-size: 8.9pt;
+      page-break-inside: avoid;
+    }
+
+    .callout strong {
+      color: #0c4a6e;
+    }
+
+    .commit-box {
+      background: #f8fafc;
+      border: 1.5px solid #005baa;
+      border-radius: 6px;
+      padding: 10px 13px;
+      margin: 8px 0 12px 0;
+      page-break-inside: avoid;
+    }
+
+    .commit-box ol {
+      margin: 4px 0 0 0;
+    }
+
+    .commit-box li {
+      margin-bottom: 5px;
+    }
+
+    /* Architecture diagram container */
+    .diagram-wrap {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #ffffff;
+      padding: 8px;
+      margin: 7px 0 9px 0;
+      text-align: center;
+      page-break-inside: avoid;
+    }
+
+    .diagram-caption {
+      font-size: 8.2pt;
+      color: #475569;
+      font-style: italic;
+      margin-top: 4px;
+    }
+
+    /* Two-column compact cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+      margin: 6px 0 8px 0;
+      page-break-inside: avoid;
+    }
+
+    .card {
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 7px 9px;
+      background: #ffffff;
+      font-size: 8.8pt;
+    }
+
+    .card-title {
+      font-weight: 700;
+      color: #005baa;
+      margin-bottom: 4px;
+      font-size: 9pt;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 3px;
+    }
+
+    /* Signature block */
+    .sig-row {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 14px;
+      page-break-inside: avoid;
+    }
+
+    .sig-box {
+      width: 240px;
+      text-align: center;
+      font-size: 9pt;
+    }
+
+    .sig-space {
+      height: 44px;
+    }
+
+    .page-break {
+      page-break-before: always;
+    }
+
+    .footer-note {
+      margin-top: 10px;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 5px;
+      font-size: 8pt;
+      color: #64748b;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ======================== TRANG 1 ======================== -->
+  <div class="doc-header">
+    <div>
+      <div class="kicker">VNPT AI Hackathon 2026 — Sovereign Intelligence, Now! • Track 2: The Builder</div>
+      <h1>BÁO CÁO KỸ THUẬT HARNESS: SOVEREIGNAGENT</h1>
+      <p class="subtitle">Hệ thống AI Agent tự chủ đa mô hình, vận hành ngoại tuyến chuẩn Harbor 0.27.0</p>
+    </div>
+    <div class="badge-box">
+      <strong>Vòng 1 — Public Test</strong>
+      Tối đa 5 trang • Bản 1.0<br />
+      Tháng 12/2026
+    </div>
+  </div>
+
+  <!-- MỤC 1: THÔNG TIN ĐỘI -->
+  <h2>1. Thông tin đội thi</h2>
+  <table>
+    <tbody>
+      <tr>
+        <th style="width: 28%;">Tên đội thi</th>
+        <td><span class="todo">[ĐIỀN TÊN ĐỘI THI]</span></td>
+      </tr>
+      <tr>
+        <th>Email tài khoản đăng ký (Portal)</th>
+        <td><span class="todo">[ĐIỀN EMAIL ĐĂNG KÝ PORTAL]</span></td>
+      </tr>
+      <tr>
+        <th>Lớp Harness (<code>submission.json</code>)</th>
+        <td><code>sovereign_agent.agent:SovereignAgent</code> &nbsp;|&nbsp; Image: <code>sovereign-harness:v1</code></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 8%;">STT</th>
+        <th style="width: 34%;">Họ và tên thành viên</th>
+        <th style="width: 24%;">Vai trò</th>
+        <th style="width: 34%;">Email liên hệ</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td>
+        <td><span class="todo">[ĐIỀN HỌ TÊN ĐỘI TRƯỞNG]</span></td>
+        <td>Đội trưởng / Kiến trúc Harness</td>
+        <td><span class="todo">[email1@domain.com]</span></td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td><span class="todo">[ĐIỀN HỌ TÊN THÀNH VIÊN 2]</span></td>
+        <td><span class="todo">[Vai trò]</span></td>
+        <td><span class="todo">[email2@domain.com]</span></td>
+      </tr>
+      <tr>
+        <td>3</td>
+        <td><span class="todo">[ĐIỀN HỌ TÊN THÀNH VIÊN 3 (xóa dòng nếu không có)]</span></td>
+        <td><span class="todo">[Vai trò]</span></td>
+        <td><span class="todo">[email3@domain.com]</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- MỤC 2: TỔNG QUAN HARNESS -->
+  <h2>2. Tổng quan Harness (<code>sovereign_agent</code>)</h2>
+
+  <h3>2.1. Kiến trúc hệ thống &amp; Luồng xử lý một nhiệm vụ</h3>
+  <p>
+    <code>SovereignAgent</code> kế thừa trực tiếp <code>BaseAgent</code> của Harbor 0.27.0 (khai báo
+    <code>MODEL_CONNECTION = Terminus2.MODEL_CONNECTION</code> và <code>AgentCapabilities(base_url=True)</code>),
+    được thiết kế mô-đun hóa thành 6 tệp cốt lõi: <code>agent.py</code> (vòng lặp điều phối ReAct &amp; quản trị ngữ cảnh),
+    <code>config.py</code> (ánh xạ động 3 mô hình &amp; tham số vận hành), <code>llm.py</code> (client bất đồng bộ
+    <code>AsyncOpenAI</code>, kiểm soát 429/5xx/timeout/fallback), <code>tools.py</code> (bộ công cụ CLI/Data/Vision/GUI
+    ngoại tuyến), <code>prompts.py</code> (chỉ dẫn chuyên biệt CLI &amp; GUI), và <code>trajectory.py</code> (ghi
+    <code>trajectory.json</code> chuẩn ATIF-v1.8 tăng dần sau mỗi bước).
+  </p>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 760 225" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Segoe UI', Arial, sans-serif;">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155" />
+        </marker>
+        <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#005baa" />
+        </marker>
+      </defs>
+
+      <!-- Container boxes -->
+      <!-- Left: Harbor Runner -->
+      <rect x="8" y="20" width="130" height="72" rx="6" fill="#eff6ff" stroke="#005baa" stroke-width="1.5"/>
+      <text x="73" y="42" text-anchor="middle" font-size="10.5" font-weight="700" fill="#005baa">Harbor 0.27.0</text>
+      <text x="73" y="57" text-anchor="middle" font-size="8.5" fill="#334155">Instruction + Env</text>
+      <text x="73" y="70" text-anchor="middle" font-size="8.5" fill="#334155">model_connection</text>
+      <text x="73" y="83" text-anchor="middle" font-size="8.5" fill="#334155">VNPTAI_MODELS</text>
+
+      <!-- Center: SovereignAgent Core -->
+      <rect x="172" y="10" width="248" height="142" rx="7" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="296" y="29" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">SovereignAgent (agent.py)</text>
+
+      <rect x="184" y="38" width="224" height="24" rx="4" fill="#e0f2fe" stroke="#0284c7" stroke-width="1"/>
+      <text x="296" y="53" text-anchor="middle" font-size="8.6" font-weight="600" fill="#0c4a6e">Phân loại tự động: CLI/Data/Web vs GUI</text>
+
+      <rect x="184" y="68" width="224" height="34" rx="4" fill="#ffffff" stroke="#64748b" stroke-width="1"/>
+      <text x="296" y="82" text-anchor="middle" font-size="8.6" font-weight="600" fill="#1e293b">Vòng lặp ReAct (≤40 bước CLI / ≤60 GUI)</text>
+      <text x="296" y="95" text-anchor="middle" font-size="8" fill="#475569">Nén ngữ cảnh • Chống lặp • Canh deadline 600s</text>
+
+      <rect x="184" y="108" width="108" height="34" rx="4" fill="#fef9c3" stroke="#ca8a04" stroke-width="1"/>
+      <text x="238" y="123" text-anchor="middle" font-size="8.4" font-weight="700" fill="#854d0e">ModelRegistry</text>
+      <text x="238" y="135" text-anchor="middle" font-size="7.8" fill="#854d0e">Ánh xạ hậu tố động</text>
+
+      <rect x="300" y="108" width="108" height="34" rx="4" fill="#dcfce7" stroke="#16a34a" stroke-width="1"/>
+      <text x="354" y="123" text-anchor="middle" font-size="8.4" font-weight="700" fill="#166534">Finish Validator</text>
+      <text x="354" y="135" text-anchor="middle" font-size="7.8" fill="#166534">Kiểm JSON/CSV/XLSX</text>
+
+      <!-- Bottom-left: Trajectory -->
+      <rect x="8" y="122" width="130" height="58" rx="6" fill="#f1f5f9" stroke="#475569" stroke-width="1.2"/>
+      <text x="73" y="142" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e293b">TrajectoryRecorder</text>
+      <text x="73" y="156" text-anchor="middle" font-size="8.2" fill="#475569">ATIF-v1.8 + response_id</text>
+      <text x="73" y="169" text-anchor="middle" font-size="8.2" fill="#475569">Atomic write mỗi bước</text>
+
+      <!-- Top-Right: VNPT AI Gateway -->
+      <rect x="462" y="10" width="288" height="82" rx="7" fill="#eff6ff" stroke="#005baa" stroke-width="1.5"/>
+      <text x="606" y="28" text-anchor="middle" font-size="10" font-weight="700" fill="#005baa">VNPT AI Gateway (llm.py — AsyncOpenAI)</text>
+      <rect x="472" y="37" width="84" height="44" rx="4" fill="#ffffff" stroke="#005baa" stroke-width="1"/>
+      <text x="514" y="53" text-anchor="middle" font-size="8.8" font-weight="700" fill="#005baa">v-pro (64K)</text>
+      <text x="514" y="65" text-anchor="middle" font-size="7.6" fill="#334155">Chính + Vision</text>
+      <text x="514" y="75" text-anchor="middle" font-size="7.4" fill="#64748b">reasoning: low/none</text>
+
+      <rect x="564" y="37" width="84" height="44" rx="4" fill="#ffffff" stroke="#0284c7" stroke-width="1"/>
+      <text x="606" y="53" text-anchor="middle" font-size="8.8" font-weight="700" fill="#0284c7">v-swift (64K)</text>
+      <text x="606" y="65" text-anchor="middle" font-size="7.6" fill="#334155">Đối chiếu Vision</text>
+      <text x="606" y="75" text-anchor="middle" font-size="7.4" fill="#64748b">Dự phòng cấp 1</text>
+
+      <rect x="656" y="37" width="84" height="44" rx="4" fill="#ffffff" stroke="#0d9488" stroke-width="1"/>
+      <text x="698" y="53" text-anchor="middle" font-size="8.8" font-weight="700" fill="#0d9488">v-flash (128K)</text>
+      <text x="698" y="65" text-anchor="middle" font-size="7.6" fill="#334155">Ngữ cảnh siêu dài</text>
+      <text x="698" y="75" text-anchor="middle" font-size="7.4" fill="#64748b">Dự phòng cấp 2</text>
+
+      <!-- Bottom-Right: ToolExecutor & Task Container -->
+      <rect x="462" y="108" width="288" height="106" rx="7" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5"/>
+      <text x="606" y="126" text-anchor="middle" font-size="10" font-weight="700" fill="#166534">ToolExecutor (tools.py) ↔ Task Container</text>
+
+      <rect x="472" y="135" width="130" height="68" rx="4" fill="#ffffff" stroke="#16a34a" stroke-width="1"/>
+      <text x="537" y="149" text-anchor="middle" font-size="8.5" font-weight="700" fill="#166534">Chế độ CLI / Data / Web</text>
+      <text x="537" y="162" text-anchor="middle" font-size="7.7" fill="#334155">run_shell • read/write_file</text>
+      <text x="537" y="174" text-anchor="middle" font-size="7.7" fill="#334155">inspect_document / image</text>
+      <text x="537" y="186" text-anchor="middle" font-size="7.7" fill="#334155">run_harness_python (offline)</text>
+      <text x="537" y="197" text-anchor="middle" font-size="7.4" fill="#64748b">Chặn ghi đè /app/files, /tests</text>
+
+      <rect x="610" y="135" width="130" height="68" rx="4" fill="#ffffff" stroke="#7c3aed" stroke-width="1"/>
+      <text x="675" y="149" text-anchor="middle" font-size="8.5" font-weight="700" fill="#6d28d9">Chế độ GUI Desktop</text>
+      <text x="675" y="162" text-anchor="middle" font-size="7.7" fill="#334155">http://gui.local:8000</text>
+      <text x="675" y="174" text-anchor="middle" font-size="7.7" fill="#334155">gui_screenshot (lưới 100px)</text>
+      <text x="675" y="186" text-anchor="middle" font-size="7.7" fill="#334155">gui_action • zoom 2× vùng</text>
+      <text x="675" y="197" text-anchor="middle" font-size="7.4" fill="#64748b">Tắt hoàn toàn run_shell</text>
+
+      <!-- Bottom Center: Harness /tmp -->
+      <rect x="172" y="166" width="248" height="48" rx="6" fill="#fff7ed" stroke="#ea580c" stroke-width="1.2"/>
+      <text x="296" y="184" text-anchor="middle" font-size="8.8" font-weight="700" fill="#9a3412">Vùng tạm Harness (/tmp — 1 GB tmpfs)</text>
+      <text x="296" y="198" text-anchor="middle" font-size="8" fill="#7c2d12">Xử lý PDF/XLSX/DOCX/Ảnh ngoại tuyến bằng PyMuPDF,</text>
+      <text x="296" y="209" text-anchor="middle" font-size="8" fill="#7c2d12">openpyxl, python-docx, Pillow, bs4/lxml (root FS read-only)</text>
+
+      <!-- Arrows -->
+      <line x1="138" y1="56" x2="170" y2="56" stroke="#005baa" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+      <line x1="172" y1="140" x2="140" y2="148" stroke="#475569" stroke-width="1.4" marker-end="url(#arrow)"/>
+      <line x1="420" y1="52" x2="460" y2="52" stroke="#005baa" stroke-width="1.5" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)"/>
+      <line x1="420" y1="126" x2="460" y2="146" stroke="#15803d" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+      <line x1="420" y1="188" x2="460" y2="180" stroke="#ea580c" stroke-width="1.3" stroke-dasharray="4,2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+    </svg>
+    <div class="diagram-caption">Hình 1. Kiến trúc tổng thể và luồng dữ liệu của SovereignAgent trên môi trường hộp cát Vòng 2.</div>
+  </div>
+
+  <p><strong>Luồng xử lý một nhiệm vụ (5 pha):</strong></p>
+  <ol>
+    <li><strong>Khởi tạo &amp; Nhận diện chế độ:</strong> <code>setup()</code> tạo sẵn <code>/app/output</code>; <code>run()</code> đọc động <code>self.model_connection</code> và <code>VNPTAI_MODELS</code>, tự nhận diện task GUI (khi đề bài tham chiếu <code>gui.local:8000</code>, <code>/app/.gui_token</code> hoặc <code>/v1/screenshot</code>) để chọn đúng tập công cụ và System Prompt tương ứng.</li>
+    <li><strong>Khảo sát ban đầu:</strong> Với task CLI, harness chụp sẵn cây thư mục chỉ đọc <code>/app</code> (tối đa 3 cấp) ngay trong lượt đầu giúp tiết kiệm 1 lượt LLM; với task GUI, agent chụp ngay ảnh màn hình 1280×720 kèm lưới tọa độ.</li>
+    <li><strong>Vòng lặp suy luận – hành động (ReAct):</strong> Ở mỗi bước, harness kiểm tra ngân sách thời gian (600 giây), thu gọn ảnh cũ (chỉ giữ 1 ảnh gần nhất), nén gọn output tool cũ mà giữ nguyên cặp <code>assistant(tool_calls) ↔ tool</code>, gọi LLM, thực thi công cụ, phát hiện lặp thao tác (3 lần giống nhau liên tiếp) và ghi <code>trajectory.json</code> nguyên tử.</li>
+    <li><strong>Nhắc chốt sớm &amp; Tự kiểm chứng:</strong> Khi còn ≤120 giây, hệ thống chèn cảnh báo chốt kết quả; khi agent gọi <code>finish</code>, bộ xác minh tự kiểm tra tồn tại tệp, dung lượng &gt; 0, cú pháp JSON/CSV và chạy kiểm tra lỗi công thức Excel qua LibreOffice trước khi cho phép kết thúc.</li>
+    <li><strong>Hoàn tất &amp; Dọn dẹp:</strong> Ghi thống kê token theo từng mô hình vào <code>AgentContext</code> và <code>trajectory.json</code>, đóng client HTTP và xóa sạch thư mục tạm trong <code>/tmp</code>.</li>
+  </ol>
+
+  <!-- ======================== PHẦN 2.2 ======================== -->
+
+  <h3>2.2. Chiến lược sử dụng &amp; điều phối 3 mô hình VNPT AI</h3>
+  <p>
+    Nhằm đạt độ chính xác tối đa nhưng vẫn đảm bảo tốc độ dưới giới hạn 600 giây/task và chống lỗi hạn mức 429,
+    <code>SovereignAgent</code> kết hợp linh hoạt cả 3 mô hình của BTC qua <code>ModelRegistry</code> (ánh xạ theo
+    hậu tố <code>v-pro</code>, <code>v-swift</code>, <code>v-flash</code>, <strong>không phụ thuộc thứ tự</strong> trong
+    <code>VNPTAI_MODELS</code> nên tương thích hoàn toàn giữa Vòng 1 và Vòng 2):
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 24%;">Mô hình VNPT AI</th>
+        <th style="width: 11%;">Ngữ cảnh</th>
+        <th style="width: 25%;">Cơ chế suy luận</th>
+        <th style="width: 40%;">Vai trò trong SovereignAgent</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>vnptai-hackathon-2026/v-pro</code></td>
+        <td>64K token</td>
+        <td><code>reasoning_effort</code> thích ứng: <code>low</code> (lập kế hoạch, sau đọc tài liệu/ảnh/lỗi, GUI, chốt bài) và <code>none</code> (bước gọi shell cơ học).</td>
+        <td><strong>Mô hình chủ lực</strong> cho lập kế hoạch nghiệp vụ, điều phối công cụ, kiểm chứng chéo quy chế và đọc ảnh Vision chính.</td>
+      </tr>
+      <tr>
+        <td><code>vnptai-hackathon-2026/v-swift</code></td>
+        <td>64K token</td>
+        <td><code>chat_template_kwargs.enable_thinking</code> (tắt khi đối chiếu Vision để tối ưu tốc độ).</td>
+        <td><strong>Đối chiếu chéo Vision song song</strong> (<code>asyncio.gather</code> cùng <code>v-pro</code>) cho hóa đơn viết tay, số tiền, con dấu đỏ/chữ ký; đồng thời là <strong>dự phòng cấp 1</strong> khi <code>v-pro</code> chạm 429 hoặc lỗi 5xx.</td>
+      </tr>
+      <tr>
+        <td><code>vnptai-hackathon-2026/v-flash</code></td>
+        <td>128K token</td>
+        <td><code>chat_template_kwargs.enable_thinking: true</code> khi xử lý ngữ cảnh dài.</td>
+        <td><strong>Xử lý ngữ cảnh siêu dài</strong> (tự động chuyển khi lịch sử ước lượng &gt;140.000 ký tự hoặc gặp <code>ContextOverflowError</code>) và <strong>dự phòng cấp 2</strong>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-title">Quản trị lỗi Gateway, 429 &amp; Ngân sách thời gian</div>
+      <ul>
+        <li>Đặt <code>max_retries=0</code> ở SDK <code>AsyncOpenAI</code> để harness tự kiểm soát hoàn toàn thời gian chờ theo <code>deadline</code> (timeout mỗi request 75s, dừng gọi mới khi còn ≤15s).</li>
+        <li>Khi gặp <strong>HTTP 429</strong>: chờ tới đầu phút kế tiếp (có jitter, tối đa 38s); nếu lặp lại lần 2 trên cùng mô hình thì tự động chuyển sang mô hình dự phòng (<code>pro → swift → flash</code>).</li>
+        <li>Tự phát hiện <code>finish_reason="length"</code> kèm nội dung rỗng (suy luận ăn hết <code>max_tokens</code>) để nâng <code>max_tokens=16384</code> và giảm mức suy luận.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="card-title">Quản trị Ngữ cảnh &amp; Trajectory ATIF-v1.8</div>
+      <ul>
+        <li><strong>Nén ngữ cảnh an toàn:</strong> giữ nguyên thông điệp <code>system</code>, đề bài gốc và 6 lượt gần nhất; rút gọn đầu/cuối output tool cũ mà <em>không làm vỡ</em> cặp <code>tool_call_id</code>.</li>
+        <li><strong>Quản trị ảnh:</strong> chỉ giữ 1 ảnh mới nhất trong hội thoại; không nhúng chuỗi base64 thô vào <code>trajectory.json</code> để giữ dung lượng log gọn nhẹ.</li>
+        <li><strong>Ghi nhật ký chuẩn:</strong> lưu <code>response_id</code>, <code>model_name</code>, <code>reasoning_effort</code> và số token ở từng bước bằng thao tác ghi tạm rồi <code>os.replace</code> (atomic write).</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>2.3. Cách làm việc với môi trường Task (Dòng lệnh, File, Màn hình GUI)</h3>
+  <p>
+    Mọi thao tác với container task chỉ sử dụng API chuẩn của Harbor (<code>environment.exec</code>,
+    <code>upload_file</code>, <code>download_file</code>). Đặc biệt, do container task ở Vòng 2 <strong>không có mạng ngoài</strong>
+    và không cài sẵn các thư viện xử lý tài liệu Python, <code>SovereignAgent</code> áp dụng kiến trúc <em>xử lý tài liệu
+    phía harness</em> trên vùng tạm <code>/tmp</code> (tương thích hoàn toàn với <code>--read-only</code> và <code>uid 65534</code>):
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 21%;">Nhóm tương tác</th>
+        <th style="width: 24%;">Công cụ cung cấp</th>
+        <th style="width: 55%;">Cơ chế vận hành &amp; Biện pháp đảm bảo độ chính xác / tuân thủ thể lệ</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Dòng lệnh &amp; Web app nội bộ</strong></td>
+        <td><code>run_shell</code></td>
+        <td>Thực thi lệnh bash trong container task (timeout mặc định 90s, co giãn theo deadline), tương tác <code>shop.local</code>, <code>erp.local</code>, <code>mail.local</code> bằng cookie phiên <code>/app/.session</code> và script Python chuẩn để duyệt phân trang/JSON.</td>
+      </tr>
+      <tr>
+        <td><strong>Đọc/Ghi tệp an toàn</strong></td>
+        <td><code>read_file</code>, <code>write_file</code></td>
+        <td>Truyền tệp qua <code>download_file</code>/<code>upload_file</code> đảm bảo UTF-8 tiếng Việt không lỗi escape. Áp dụng <strong>tường lửa đường dẫn</strong> chặn mọi thao tác ghi vào <code>/app/files/</code>, <code>/app/du_lieu_cu/</code>, <code>/app/logs/</code>, <code>/tests/</code> nhằm bảo toàn tuyệt đối cổng kiểm tra nguyên vẹn dữ liệu gốc.</td>
+      </tr>
+      <tr>
+        <td><strong>Tài liệu, Ảnh &amp; Tính toán ngoại tuyến</strong></td>
+        <td><code>inspect_document</code>, <code>inspect_image</code>, <code>run_harness_python</code></td>
+        <td>Tải tệp <code>.pdf</code>, <code>.xlsx</code>, <code>.docx</code>, ảnh về <code>/tmp</code> của harness: (1) <code>PyMuPDF</code> trích xuất text PDF và tự render trang scan (180 DPI) sang PNG để Vision đọc; (2) <code>inspect_image</code> hỗ trợ cắt vùng <code>crop_box</code> (tọa độ chuẩn hóa 0..1000) và đối chiếu chéo <code>v-pro + v-swift</code>; (3) <code>run_harness_python</code> chạy Python 3.12 trên harness có đủ <code>openpyxl/fitz/docx/PIL/bs4/lxml</code>, upload kết quả lên container và gọi <code>libreoffice --headless</code> kiểm tra công thức Excel.</td>
+      </tr>
+      <tr>
+        <td><strong>Giao diện đồ họa (Task GUI)</strong></td>
+        <td><code>gui_screenshot</code>, <code>gui_action</code> <em>(chỉ cấp kèm <code>write_file</code> &amp; <code>finish</code>)</em></td>
+        <td><strong>Cô lập hoàn toàn:</strong> tắt <code>run_shell</code> để không bao giờ gọi trực tiếp backend web GUI. Mọi thao tác đi qua <code>http://gui.local:8000/v1/screenshot</code> và <code>/v1/action</code> kèm token <code>/app/.gui_token</code>. Harness tự vẽ <strong>lưới tọa độ đỏ 100px</strong> trên ảnh PNG 1280×720, hỗ trợ <code>crop_box</code> phóng to 2× (lưới 50px) để đọc PDF/soi con dấu, kiểm tra MD5 phát hiện màn hình không đổi sau thao tác, và chuẩn hóa phím tiếng Việt UTF-8.</td>
+      </tr>
+      <tr>
+        <td><strong>Xác minh đầu ra</strong></td>
+        <td><code>finish</code></td>
+        <td>Liệt kê <code>/app/output/</code>, kiểm tra sự tồn tại và dung lượng &gt; 0 của từng đường dẫn khai báo, phân tích kiểm lỗi JSON/CSV và phát hiện lỗi công thức Excel (<code>#REF!</code>, <code>#NAME?</code>, <code>#VALUE!</code>, <code>#N/A</code>, <code>#DIV/0!</code>...). Nếu có lỗi, từ chối kết thúc và yêu cầu agent tự sửa.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- ======================== MỤC 3 ======================== -->
+
+  <!-- MỤC 3: THÀNH PHẦN BÊN NGOÀI -->
+  <h2>3. Thành phần bên ngoài &amp; Phần đội tự phát triển</h2>
+
+  <h3>3.1. Danh sách mã nguồn mở / thư viện bên ngoài sử dụng</h3>
+  <p>
+    Tất cả các thư viện được đóng gói sẵn trong Docker image nền <code>python:3.12-slim-bookworm</code> (kiến trúc
+    <code>linux/amd64</code>) thông qua <code>requirements.txt</code> để vận hành hoàn toàn ngoại tuyến tại Vòng 2:
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 22%;">Tên thành phần</th>
+        <th style="width: 15%;">Phiên bản</th>
+        <th style="width: 17%;">Giấy phép</th>
+        <th style="width: 46%;">Mục đích sử dụng trong Harness</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>python:3.12-slim-bookworm</code></td>
+        <td>Python 3.12 / Debian 12</td>
+        <td>PSF-2.0 / DFSG</td>
+        <td>Image nền tối giản kiến trúc <code>linux/amd64</code> theo yêu cầu Vòng 2 của BTC.</td>
+      </tr>
+      <tr>
+        <td><code>harbor</code></td>
+        <td><code>0.27.0</code></td>
+        <td>Apache-2.0</td>
+        <td>Khung chạy chuẩn của BTC: cung cấp lớp cơ sở <code>BaseAgent</code>, giao tiếp <code>BaseEnvironment</code>, <code>AgentContext</code> và lược đồ <code>ATIF-v1.8</code>.</td>
+      </tr>
+      <tr>
+        <td><code>openai</code></td>
+        <td><code>&gt;=1.60.0</code></td>
+        <td>Apache-2.0</td>
+        <td>SDK bất đồng bộ <code>AsyncOpenAI</code> gọi chuẩn Chat Completions tới VNPT AI Gateway.</td>
+      </tr>
+      <tr>
+        <td><code>Pillow</code></td>
+        <td><code>&gt;=10.0.0</code></td>
+        <td>MIT-CMU</td>
+        <td>Xử lý ảnh màn hình GUI và ảnh chứng từ: vẽ lưới tọa độ 1280×720, cắt vùng <code>crop_box</code>, phóng to 2× (Lanczos), mã hóa PNG/JPEG base64.</td>
+      </tr>
+      <tr>
+        <td><code>openpyxl</code></td>
+        <td><code>&gt;=3.1.0</code></td>
+        <td>MIT</td>
+        <td>Đọc cấu trúc sheet/công thức/ô gộp và tạo/chỉnh sửa bảng tính <code>.xlsx</code> bảo toàn định dạng.</td>
+      </tr>
+      <tr>
+        <td><code>PyMuPDF</code> (<code>pymupdf</code>)</td>
+        <td><code>&gt;=1.24.0</code></td>
+        <td>AGPL-3.0</td>
+        <td>Trích xuất văn bản PDF nhiều trang và render trang PDF dạng ảnh scan sang PNG (180 DPI) cho Vision LLM.</td>
+      </tr>
+      <tr>
+        <td><code>python-docx</code></td>
+        <td><code>&gt;=1.1.0</code></td>
+        <td>MIT</td>
+        <td>Đọc nội dung đoạn văn bản và bảng biểu từ tài liệu Word <code>.docx</code>.</td>
+      </tr>
+      <tr>
+        <td><code>beautifulsoup4</code></td>
+        <td><code>&gt;=4.12.0</code></td>
+        <td>MIT</td>
+        <td>Phân tích cấu trúc HTML khi xử lý dữ liệu tải từ các ứng dụng web nội bộ.</td>
+      </tr>
+      <tr>
+        <td><code>lxml</code></td>
+        <td><code>&gt;=5.0.0</code></td>
+        <td>BSD-3-Clause</td>
+        <td>Bộ phân tích XML/HTML tốc độ cao (phụ trợ cho <code>python-docx</code> và <code>beautifulsoup4</code>).</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>3.2. Phần đội tự phát triển</h3>
+  <div class="callout">
+    <strong>Không sử dụng hay mở rộng Agent Framework bên ngoài:</strong> Đội không dùng LangChain, AutoGen, CrewAI,
+    OpenHands hay sao chép vòng lặp agent của Terminus-2. Toàn bộ gói <code>sovereign_agent/</code> được đội thiết kế
+    và lập trình mới 100% (~2.100 dòng Python sạch) trên giao diện lớp trừu tượng <code>BaseAgent</code> của Harbor
+    (chỉ khai báo tham chiếu cấu hình kết nối <code>MODEL_CONNECTION = Terminus2.MODEL_CONNECTION</code> đúng theo hướng
+    dẫn Starter Kit của BTC):
+    <ul>
+      <li><strong><code>agent.py</code> &amp; <code>prompts.py</code>:</strong> Kiến trúc hai chế độ CLI/GUI tách biệt, cơ chế nén lịch sử bảo toàn cặp <code>tool_call_id</code>, thu gọn ảnh cũ, chống lặp thao tác và quản lý ngân sách thời gian 600 giây.</li>
+      <li><strong><code>config.py</code> &amp; <code>llm.py</code>:</strong> Bộ ánh xạ động <code>ModelRegistry</code> (bất biến với thứ tự <code>VNPTAI_MODELS</code>), điều chỉnh <code>reasoning_effort</code> theo pha, xử lý 429 theo biên phút, dự phòng đa mô hình và tự mở rộng <code>max_tokens</code>.</li>
+      <li><strong><code>tools.py</code> &amp; <code>trajectory.py</code>:</strong> Bộ 9 công cụ ngoại tuyến phía harness (tường lửa đường dẫn bảo vệ dữ liệu nguồn, đối chiếu chéo Vision <code>v-pro + v-swift</code>, lưới tọa độ GUI + zoom 2× + MD5 chống bấm lặp, tự kiểm chứng JSON/CSV/XLSX trước khi <code>finish</code>) và bộ ghi <code>trajectory.json</code> chuẩn ATIF-v1.8 nguyên tử.</li>
+    </ul>
+  </div>
+
+  <!-- MỤC 4: KẾT QUẢ VÒNG 1 -->
+  <h2>4. Kết quả Vòng 1 (Public Test) &amp; Kiểm thử nội bộ</h2>
+
+  <h3>4.1. Kết quả chính thức Vòng 1 (100 nhiệm vụ Public Test)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 34%;">Chỉ tiêu đánh giá</th>
+        <th style="width: 66%;">Kết quả ghi nhận trên Portal BTC</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Mã batch đạt điểm cao nhất</td>
+        <td><span class="todo">[ĐIỀN MÃ BATCH, vd: b0001]</span></td>
+      </tr>
+      <tr>
+        <td><strong>Tổng điểm Vòng 1 (Public Score)</strong></td>
+        <td><span class="todo">[ĐIỀN TỔNG ĐIỂM PUBLIC, vd: XX.XX / 100]</span></td>
+      </tr>
+      <tr>
+        <td>Số nhiệm vụ hoàn thành / tổng số</td>
+        <td><span class="todo">[ĐIỀN SỐ TASK ĐẠT / 100]</span></td>
+      </tr>
+      <tr>
+        <td>Chi tiết bổ sung (hiệu quả token / ghi chú)</td>
+        <td><span class="todo">[ĐIỀN GHI CHÚ THÊM NẾU CÓ]</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>4.2. Tóm tắt kiểm thử nội bộ &amp; Xác minh sẵn sàng Vòng 2</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 26%;">Đợt kiểm thử</th>
+        <th style="width: 24%;">Phạm vi</th>
+        <th style="width: 22%;">Kết quả</th>
+        <th style="width: 28%;">Ghi nhận kỹ thuật</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>test_examples_v1</code></td>
+        <td>6/6 task mẫu (<code>d1..d6</code>)</td>
+        <td><strong>5/6 đạt (83.33%)</strong><br />Gate <code>g = 1.00</code></td>
+        <td>100% không vi phạm nguyên vẹn file gốc; phát hiện &amp; khắc phục lỗi xử lý dữ liệu cũ ở <code>d3</code>.</td>
+      </tr>
+      <tr>
+        <td><code>test_examples_v2</code></td>
+        <td>2 task hồi quy (<code>d3</code>, <code>d4</code>)</td>
+        <td><strong>2/2 đạt (100%)</strong><br />Gate <code>g = 1.00</code></td>
+        <td>Hoàn thiện 6/6 dạng bài mẫu (CLI, đa mã, chuyển dữ liệu cũ, Vision hóa đơn, xếp lịch, web/mail).</td>
+      </tr>
+      <tr>
+        <td>Kiểm thử hộp cát Vòng 2</td>
+        <td>Docker <code>linux/amd64</code>, <code>--read-only</code>, <code>uid 65534</code>, <code>--network none</code></td>
+        <td><span class="todo">[XÁC NHẬN OK TRƯỚC KHI NỘP]</span></td>
+        <td>Kiểm import <code>SovereignAgent</code>, <code>harbor==0.27.0</code>, 8 thư viện offline và đối chiếu SHA-256 mã nguồn trong <code>code.zip</code> ↔ image.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- ======================== MỤC 5 ======================== -->
+  <div style="page-break-inside: avoid;">
+  <!-- MỤC 5: CAM KẾT -->
+  <h2>5. Cam kết tuân thủ thể lệ cuộc thi</h2>
+  <p>
+    Đại diện đội thi xin cam kết trước Ban Tổ chức cuộc thi <strong>VNPT AI Hackathon 2026 — Sovereign Intelligence, Now!
+    (Track 2: The Builder)</strong> rằng sản phẩm <code>SovereignAgent</code> cùng các tệp nộp bài (<code>code.zip</code>
+    và <code>image.tar.gz</code>) tuân thủ nghiêm ngặt mọi quy định của thể lệ:
+  </p>
+
+  <div class="commit-box">
+    <ol>
+      <li>
+        <strong>Chỉ sử dụng 03 mô hình AI do BTC cung cấp qua gateway của BTC:</strong>
+        Toàn bộ lời gọi mô hình trong harness chỉ sử dụng 3 mô hình chính thức
+        (<code>vnptai-hackathon-2026/v-flash</code>, <code>vnptai-hackathon-2026/v-swift</code>,
+        <code>vnptai-hackathon-2026/v-pro</code>) thông qua <code>self.model_connection</code> và biến môi trường
+        <code>VNPTAI_MODELS</code> do hệ thống chấm của BTC truyền vào. Đội tuyệt đối <strong>không</strong> sử dụng
+        bất kỳ mô hình, API hay dịch vụ AI nào khác.
+      </li>
+      <li>
+        <strong>Không ghi sẵn đáp án &amp; không can thiệp bộ chấm:</strong>
+        Harness được thiết kế tổng quát theo quy trình suy luận và công cụ chuẩn; tuyệt đối <strong>không</strong> cài sẵn
+        (hardcode) lời giải, đáp án hay quy tắc đặc thù cho từng nhiệm vụ cụ thể; không đọc hay can thiệp vào thư mục
+        chấm điểm (<code>tests/</code>, verifier) và không chỉnh sửa cấu hình chuẩn của starter kit.
+      </li>
+      <li>
+        <strong>Tuân thủ nghiêm quy định với nhiệm vụ GUI:</strong>
+        Mọi nhiệm vụ có giao diện đồ họa chỉ thực hiện thao tác thông qua ảnh chụp màn hình và hành động chuột/bàn phím
+        tới <code>http://gui.local:8000</code> (chế độ GUI tự động tắt công cụ dòng lệnh <code>run_shell</code>);
+        tuyệt đối không truy cập trực tiếp backend hay cơ sở dữ liệu của ứng dụng GUI.
+      </li>
+      <li>
+        <strong>Toàn vẹn mã nguồn &amp; Bảo mật thông tin:</strong>
+        Mọi tệp trong thư mục <code>sovereign_agent/</code> của <code>code.zip</code> khớp hoàn toàn từng tệp với mã
+        nguồn tại <code>/harness/sovereign_agent/</code> trong Docker image <code>image.tar.gz</code>. Đội không đưa
+        API key, tệp <code>.env.team</code> hay bất kỳ thông tin bí mật nào vào mã nguồn, Docker image hay gói nộp bài.
+      </li>
+      <li>
+        <strong>Chấp hành quyết định của Ban Tổ chức:</strong>
+        Nếu phát hiện bất kỳ vi phạm nào đối với các nội dung cam kết trên, đội hoàn toàn chấp nhận việc hủy kết quả
+        và gỡ khỏi bảng xếp hạng theo quy chế cuộc thi.
+      </li>
+    </ol>
+  </div>
+
+  <div class="sig-row">
+    <div class="sig-box">
+      <div><em><span class="todo">[Địa điểm]</span>, ngày <span class="todo">[..]</span> tháng 12 năm 2026</em></div>
+      <div style="margin-top: 4px;"><strong>ĐẠI DIỆN ĐỘI THI</strong></div>
+      <div class="sig-space"></div>
+      <div><strong><span class="todo">[HỌ VÀ TÊN ĐỘI TRƯỞNG]</span></strong></div>
+      <div style="font-size: 8.3pt; color: #475569;">Đội: <span class="todo">[TÊN ĐỘI]</span></div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Báo cáo kỹ thuật — VNPT AI Hackathon 2026 • Track 2: The Builder • Gói harness: <code>sovereign_agent.agent:SovereignAgent</code>
+  </div>
+  </div>
+
+</body>
+</html>

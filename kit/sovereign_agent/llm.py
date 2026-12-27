@@ -14,6 +14,7 @@ Tính năng chính:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -77,8 +78,10 @@ class GlobalRatePacer:
         self._loop_id: int | None = None
         self._active_tasks: int = 0
         self._req_times: deque[float] = deque()
-        # Lưu (timestamp, model_role, tokens) trong cửa sổ trượt 60s
-        self._tok_events: deque[tuple[float, str, int]] = deque()
+        # Lưu [reservation_id, timestamp, model_role, tokens] trong cửa sổ trượt 60s
+        # (đặt trước est_tokens ngay lúc acquire để các coroutine song song không bắn vượt trần cùng lúc)
+        self._tok_events: deque[list[Any]] = deque()
+        self._res_seq: int = 0
         self._last_req_ts: float = 0.0
         self._global_cooldown_until: float = 0.0
         self._role_cooldown_until: dict[str, float] = {}
@@ -97,10 +100,10 @@ class GlobalRatePacer:
         self._active_tasks = max(0, self._active_tasks - 1)
 
     def _prune(self, now: float) -> None:
-        cutoff = now - 61.0
+        cutoff = now - 62.0
         while self._req_times and self._req_times[0] < cutoff:
             self._req_times.popleft()
-        while self._tok_events and self._tok_events[0][0] < cutoff:
+        while self._tok_events and self._tok_events[0][1] < cutoff:
             self._tok_events.popleft()
 
     def _limits(self) -> tuple[int, int, dict[str, int], float]:
@@ -108,23 +111,24 @@ class GlobalRatePacer:
         if self._active_tasks <= 1:
             # Vòng 2 (1 task/container): 30 req/phút, 300K tok/phút dùng chung
             return (
-                26,
-                270_000,
-                {"pro": 260_000, "swift": 260_000, "flash": 260_000},
-                1.0,
+                28,
+                285_000,
+                {"pro": 280_000, "swift": 280_000, "flash": 280_000},
+                0.5,
             )
-        # Vòng 1 (nhiều task dùng chung API key đội): 20 req/phút, 200K tok/phút (Pro ~53.3K, Swift ~66.7K, Flash ~80K)
+        # Vòng 1 (nhiều task dùng chung API key đội): 20 req/phút, 200K tok/phút dùng chung.
+        # Không tự bóp cứng v-pro ở 42K (gây ngủ oan 45s/phút); chỉ giới hạn tổng 190K + phản ứng cooldown khi gặp 429 thật.
         return (
-            18,
-            182_000,
-            {"pro": 47_000, "swift": 60_000, "flash": 74_000},
-            2.8,
+            19,
+            190_000,
+            {"pro": 140_000, "swift": 140_000, "flash": 160_000},
+            1.5,
         )
 
     def _tokens_in_window(self, role: str | None = None) -> int:
         if role is None:
-            return sum(tok for _, _, tok in self._tok_events)
-        return sum(tok for _, r, tok in self._tok_events if r == role)
+            return sum(int(ev[3]) for ev in self._tok_events)
+        return sum(int(ev[3]) for ev in self._tok_events if ev[2] == role)
 
     async def acquire(
         self,
@@ -132,9 +136,10 @@ class GlobalRatePacer:
         preferred_role: ModelRole,
         est_tokens: int,
         allow_spillover: bool,
+        spill_if_wait_gt: float | None = None,
         deadline: float | None,
-    ) -> ModelRole:
-        """Chờ nhịp an toàn trước khi gọi gateway; trả về role tối ưu (có thể tràn tải sang swift/flash nếu pro sát trần)."""
+    ) -> tuple[ModelRole, int]:
+        """Chờ nhịp an toàn & đặt trước est_tokens trong cửa sổ 60s; trả về (role, reservation_id)."""
         lock = self._get_lock()
         while True:
             wait_sec = 0.0
@@ -153,42 +158,59 @@ class GlobalRatePacer:
                     wait_sec = min_spacing - (now - self._last_req_ts)
                 # 3. Kiểm soát tổng số request trong cửa sổ 60s
                 elif len(self._req_times) >= max_rpm:
-                    wait_sec = max(0.5, (self._req_times[0] + 61.0) - now)
-                # 4. Kiểm soát tổng token trong cửa sổ 60s
+                    wait_sec = max(0.5, (self._req_times[0] + 62.0) - now)
+                # 4. Kiểm soát tổng token trong cửa sổ 60s (đã gồm cả token đang in-flight)
                 elif self._tokens_in_window() + est_tokens > max_tpm and self._tok_events:
-                    wait_sec = max(1.0, (self._tok_events[0][0] + 61.0) - now)
+                    wait_sec = max(1.0, (self._tok_events[0][1] + 62.0) - now)
                 else:
                     # 5. Kiểm tra trần token riêng từng model & cooldown từng model
-                    candidates: list[ModelRole] = (
-                        list(FALLBACK_ORDER[preferred_role])
-                        if allow_spillover
-                        else [preferred_role]
-                    )
-                    picked: ModelRole | None = None
-                    for cand in candidates:
+                    def _role_ready(cand: ModelRole) -> bool:
                         if now < self._role_cooldown_until.get(cand, 0.0):
-                            continue
-                        used_role = self._tokens_in_window(cand)
-                        if used_role + est_tokens <= role_caps.get(cand, max_tpm) or used_role == 0:
-                            picked = cand
-                            break
+                            return False
+                        used_r = self._tokens_in_window(cand)
+                        return used_r + est_tokens <= role_caps.get(cand, max_tpm) or used_r == 0
+
+                    def _role_wait(cand: ModelRole) -> float:
+                        w_list: list[float] = []
+                        cd = self._role_cooldown_until.get(cand, 0.0) - now
+                        if cd > 0:
+                            w_list.append(cd)
+                        role_ev = [ev[1] for ev in self._tok_events if ev[2] == cand]
+                        if role_ev and self._tokens_in_window(cand) + est_tokens > role_caps.get(cand, max_tpm):
+                            w_list.append(max(1.0, (role_ev[0] + 62.0) - now))
+                        return max(w_list) if w_list else 0.0
+
+                    picked: ModelRole | None = None
+                    if _role_ready(preferred_role):
+                        picked = preferred_role
+                    else:
+                        pref_wait = _role_wait(preferred_role)
+                        can_spill_now = allow_spillover or (
+                            spill_if_wait_gt is not None and pref_wait > spill_if_wait_gt
+                        )
+                        if can_spill_now:
+                            for cand in FALLBACK_ORDER[preferred_role]:
+                                if cand != preferred_role and _role_ready(cand):
+                                    picked = cand
+                                    break
 
                     if picked is not None:
                         chosen_role = picked
                         self._req_times.append(now)
                         self._last_req_ts = now
-                        return chosen_role
+                        self._res_seq += 1
+                        res_id = self._res_seq
+                        self._tok_events.append([res_id, now, chosen_role, max(500, est_tokens)])
+                        return chosen_role, res_id
 
-                    # Mọi ứng viên đều đang sát trần hoặc cooldown -> chờ thời điểm sớm nhất mở khóa
-                    waits: list[float] = []
-                    for cand in candidates:
-                        cd = self._role_cooldown_until.get(cand, 0.0) - now
-                        if cd > 0:
-                            waits.append(cd)
-                        role_ev = [ts for ts, r, _ in self._tok_events if r == cand]
-                        if role_ev:
-                            waits.append(max(1.0, (role_ev[0] + 61.0) - now))
-                    wait_sec = min(waits) if waits else 5.0
+                    # Mọi ứng viên được phép đều đang sát trần hoặc cooldown -> chờ thời điểm sớm nhất mở khóa
+                    candidates = (
+                        list(FALLBACK_ORDER[preferred_role])
+                        if (allow_spillover or spill_if_wait_gt is not None)
+                        else [preferred_role]
+                    )
+                    waits = [w for c in candidates if (w := _role_wait(c)) > 0]
+                    wait_sec = min(waits) if waits else 3.0
 
             if deadline is not None:
                 rem = deadline - time.monotonic()
@@ -202,9 +224,25 @@ class GlobalRatePacer:
                         now = time.monotonic()
                         self._req_times.append(now)
                         self._last_req_ts = now
-                    return "swift" if preferred_role == "pro" else preferred_role
+                        self._res_seq += 1
+                        res_id = self._res_seq
+                        fallback_r: ModelRole = "flash" if preferred_role == "swift" else "swift"
+                        self._tok_events.append([res_id, now, fallback_r, max(500, est_tokens)])
+                    return fallback_r, res_id
 
             await asyncio.sleep(min(wait_sec, 10.0))
+
+    async def finalize_usage(self, res_id: int, role: ModelRole, actual_tokens: int) -> None:
+        """Cập nhật số token thực tế thay cho ước lượng đặt trước (hoặc trả lại slot nếu call lỗi = 0)."""
+        async with self._get_lock():
+            now = time.monotonic()
+            self._prune(now)
+            for ev in self._tok_events:
+                if ev[0] == res_id:
+                    ev[3] = max(0, actual_tokens)
+                    return
+            if actual_tokens > 0:
+                self._tok_events.append([res_id, now, role, actual_tokens])
 
     async def record_usage(self, role: ModelRole, tokens: int) -> None:
         if tokens <= 0:
@@ -212,7 +250,8 @@ class GlobalRatePacer:
         async with self._get_lock():
             now = time.monotonic()
             self._prune(now)
-            self._tok_events.append((now, role, tokens))
+            self._res_seq += 1
+            self._tok_events.append([self._res_seq, now, role, tokens])
 
     async def report_rate_limit(self, role: ModelRole, *, is_global: bool = False) -> None:
         async with self._get_lock():
@@ -431,6 +470,7 @@ class LLMClient:
         temperature: float | None = None,
         deadline: float | None = None,
         allow_fallback: bool = True,
+        allow_proactive_spill: bool = False,
     ) -> LLMResult:
         """Gọi gateway qua GlobalRatePacer với cơ chế chống 429 và dự phòng đa mô hình."""
         est_tokens = _estimate_prompt_tokens(messages)
@@ -447,30 +487,42 @@ class LLMClient:
                     f"Chỉ còn {rem:.1f}s trước deadline, dừng gọi LLM."
                 )
 
-            # Cho phép tràn tải sang swift/flash ở bước thực thi cơ học (reasoning=='none') hoặc khi đã gặp lỗi
-            allow_spill = allow_fallback and (current_reasoning == "none" or attempt > 0)
-            active_role = await self.pacer.acquire(
+            # Chỉ chủ động tràn tải sớm (trước khi gặp lỗi) khi caller bật allow_proactive_spill (vd GUI/X11/khẩn cấp 45s)
+            # Với luồng CLI chính: ưu tiên giữ v-pro để đảm bảo độ chính xác nghiệp vụ, chỉ đổi model khi retry (attempt > 0)
+            allow_spill = allow_fallback and (allow_proactive_spill or attempt > 0)
+            spill_gt = (
+                self.config.pacer_spill_wait_threshold_sec
+                if (allow_fallback and allow_proactive_spill)
+                else None
+            )
+            active_role, res_id = await self.pacer.acquire(
                 preferred_role=preferred_role,
                 est_tokens=est_tokens,
                 allow_spillover=allow_spill,
+                spill_if_wait_gt=spill_gt,
                 deadline=deadline,
             )
             model_name = self.models.resolve(active_role)
 
             rem = self._remaining_sec(deadline)
             if rem is not None and rem <= self.config.hard_stop_buffer_sec:
+                await self.pacer.finalize_usage(res_id, active_role, 0)
                 raise BudgetExceededError(
                     f"Chỉ còn {rem:.1f}s trước deadline sau khi chờ pacer."
                 )
 
-            req_timeout = self.config.request_timeout_sec
+            # Nếu bị tràn tải sang swift/flash -> tắt thinking cho nhanh & ổn định
+            eff_reasoning = current_reasoning
+            if active_role != "pro" and eff_reasoning == "low":
+                eff_reasoning = "none"
+
+            req_timeout = (
+                self.config.request_timeout_plain_sec
+                if eff_reasoning == "none"
+                else self.config.request_timeout_reasoning_sec
+            )
             if rem is not None:
                 req_timeout = max(10.0, min(req_timeout, rem - 5.0))
-
-            # Nếu bị tràn tải sang swift/flash ở bước thông thường -> tắt thinking cho nhanh & ổn định
-            eff_reasoning = current_reasoning
-            if active_role != "pro" and eff_reasoning == "low" and attempt > 0:
-                eff_reasoning = "none"
 
             kwargs = self._build_request_kwargs(
                 model_name=model_name,
@@ -486,16 +538,36 @@ class LLMClient:
             try:
                 response = await self._client.chat.completions.create(**kwargs)
                 result = self._parse_response(response, model_name)
-                await self.pacer.record_usage(active_role, result.total_tokens)
+                await self.pacer.finalize_usage(res_id, active_role, result.total_tokens)
+
+                def _has_truncated_tool_call(tcs: list[dict[str, Any]]) -> bool:
+                    for tc in tcs:
+                        fn = tc.get("name")
+                        raw_a = tc.get("arguments") or ""
+                        try:
+                            parsed = json.loads(raw_a)
+                            if not isinstance(parsed, dict):
+                                return True
+                        except Exception:
+                            return True
+                        if fn == "write_file" and (not parsed.get("path") or parsed.get("content") is None):
+                            return True
+                        if fn == "run_harness_python" and not parsed.get("script"):
+                            return True
+                        if fn == "run_shell" and not parsed.get("command"):
+                            return True
+                    return False
 
                 if (
                     result.finish_reason == "length"
-                    and not (result.content or "").strip()
-                    and not result.tool_calls
+                    and (
+                        (not (result.content or "").strip() and not result.tool_calls)
+                        or _has_truncated_tool_call(result.tool_calls)
+                    )
                     and attempt < self.config.max_api_retries
                 ):
                     logger.warning(
-                        "[LLM] %s dùng hết max_tokens=%s cho suy luận -> tăng giới hạn và gọi lại",
+                        "[LLM] %s chạm finish_reason='length' (max_tokens=%s) làm cụt nội dung/tool_call -> nâng giới hạn và gọi lại",
                         model_name,
                         kwargs["max_tokens"],
                     )
@@ -509,6 +581,7 @@ class LLMClient:
                 return result
 
             except openai.BadRequestError as err:
+                await self.pacer.finalize_usage(res_id, active_role, 0)
                 if self._is_context_error(err):
                     raise ContextOverflowError(str(err)) from err
                 if self._is_ai_guard_error(err) and allow_fallback and attempt < 2:
@@ -523,6 +596,7 @@ class LLMClient:
                 raise
 
             except openai.RateLimitError as err:
+                await self.pacer.finalize_usage(res_id, active_role, 0)
                 last_error = err
                 consecutive_429 += 1
                 logger.warning(
@@ -549,6 +623,7 @@ class LLMClient:
                 openai.InternalServerError,
                 openai.APIStatusError,
             ) as err:
+                await self.pacer.finalize_usage(res_id, active_role, 0)
                 last_error = err
                 status = getattr(err, "status_code", None)
                 logger.warning(
@@ -561,9 +636,12 @@ class LLMClient:
                 if status is not None and 400 <= status < 500 and status != 429:
                     raise
 
-                # Nếu timeout trên v-pro -> lần thử sau cho phép tràn tải sang swift
-                if active_role == "pro" and allow_fallback:
-                    preferred_role = "swift"
+                # Nếu timeout / lỗi server -> đổi model dự phòng ngay
+                if allow_fallback:
+                    if active_role == "pro":
+                        preferred_role = "swift"
+                    elif active_role == "swift":
+                        preferred_role = "flash"
 
                 wait = min(2.0 * (attempt + 1) + random.uniform(0.2, 1.0), 12.0)
                 rem = self._remaining_sec(deadline)

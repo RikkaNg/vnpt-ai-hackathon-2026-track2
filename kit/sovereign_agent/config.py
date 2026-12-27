@@ -27,8 +27,8 @@ MODEL_CONTEXT_LIMITS: dict[str, int] = {
 # Thứ tự dự phòng khi một model chạm 429 hoặc tràn tải:
 # Ưu tiên giữ chất lượng cao (pro -> swift); chỉ dùng flash khi ngữ cảnh > 64K hoặc cả pro & swift đều bị khóa!
 FALLBACK_ORDER: dict[ModelRole, tuple[ModelRole, ...]] = {
-    "pro": ("pro", "swift"),
-    "swift": ("swift", "pro"),
+    "pro": ("pro", "swift", "flash"),
+    "swift": ("swift", "pro", "flash"),
     "flash": ("flash", "swift", "pro"),
 }
 
@@ -108,13 +108,18 @@ class HarnessConfig:
 
     # Phiên bản agent ghi vào trajectory.json
     agent_name: str = "sovereign-agent"
-    agent_version: str = "0.2.0"
+    agent_version: str = "0.3.0"
 
     # Thời gian (mọi task trong kit đều có timeout_sec = 600s)
     task_timeout_sec: float = 600.0
     wrap_up_before_sec: float = 120.0       # Còn 120s sẽ nhắc agent chốt kết quả sớm
+    emergency_wrap_up_sec: float = 60.0     # Còn 60s sẽ khóa tool đọc mới, đủ thời gian viết script + chạy + finish
+    verify_min_remaining_sec: float = 75.0  # Chỉ chạy 1 vòng tự rà soát ngữ nghĩa khi còn > 75s
     hard_stop_buffer_sec: float = 8.0       # Chỉ dừng gọi LLM mới khi còn <= 8s (để kịp ghi file cuối)
-    request_timeout_sec: float = 55.0       # Timeout mỗi request LLM (cắt nhanh các request treo trên gateway)
+    request_timeout_sec: float = 65.0       # Timeout mặc định mỗi request LLM
+    request_timeout_plain_sec: float = 45.0 # Timeout gọn cho bước không suy luận
+    request_timeout_reasoning_sec: float = 65.0  # Đủ cho v-pro(low) 56-60s không bị ngắt oan thành 115s
+    pacer_spill_wait_threshold_sec: float = 10.0 # Nếu v-pro phải chờ > 10s (khi bật spillover), tự tràn sang v-swift/v-flash
     shell_timeout_sec: int = 90             # Timeout mặc định mỗi lệnh shell
 
     # Giới hạn số bước vòng lặp ReAct (đủ rộng để không cắt non khi vẫn còn thời gian)
@@ -127,24 +132,36 @@ class HarnessConfig:
     vision_crosscheck_role: ModelRole = "swift"
     long_context_role: ModelRole = "flash"  # Tự chuyển sang v-flash (128K) khi ngữ cảnh > 48K
 
-    # Mức suy luận cho v-pro theo từng giai đoạn (cân bằng chính xác tối đa & tốc độ)
+    # Mức suy luận cho v-pro theo từng giai đoạn (CLI giữ 'low' gọn để tránh sai quy chế/tính toán)
     reasoning_planning: ReasoningLevel = "low"      # Bước đầu đọc đề/quy chế & lập kế hoạch
-    reasoning_execution: ReasoningLevel = "none"    # Các bước chạy shell/tool cơ học (nhanh gấp 4x)
+    reasoning_execution: ReasoningLevel = "low"     # Giữ suy luận gọn (low) cho CLI để tránh viết sai script/quy chế
     reasoning_verify: ReasoningLevel = "low"        # Bước phân tích tài liệu/sửa lỗi/kiểm chứng cuối
 
+    # Planner nhẹ có điều kiện (chỉ bật cho task CLI phức tạp; không tốn thêm bước cho task đơn giản/GUI)
+    planner_enabled: bool = True
+    planner_min_chars: int = 2200          # Đề dài -> cộng điểm phức tạp
+    planner_long_chars: int = 3200         # Đề rất dài -> cộng thêm điểm
+    planner_min_score: int = 3             # Bật khi đủ 3 tiêu chí (độ dài + nhiều file/đối chiếu/rà soát/nhiều đầu ra)
+    planner_min_remaining_sec: float = 480.0  # Chỉ lập kế hoạch khi còn đủ thời gian (tránh đẩy task sát deadline)
+    planner_reasoning: ReasoningLevel = "none"  # Lập kế hoạch cấu trúc nhanh, không tốn reasoning token
+    planner_max_tokens: int = 900
+    planner_max_plan_chars: int = 1400
+    planner_snapshot_chars: int = 2400
+
     # Tham số sinh mặc định
-    max_tokens_reasoning_low: int = 6144    # Đủ rộng để không bị cắt giữa chừng (length retry) mà vẫn gọn
+    max_tokens_reasoning_low: int = 6144    # Đủ rộng cho suy luận gọn + script Python dài (tránh cắt cụt write_file)
     max_tokens_reasoning: int = 8192        # API doc: >= 8192 khi bật suy luận medium/xhigh
-    max_tokens_reasoning_retry: int = 16384 # Nâng lên nếu finish_reason='length' & content rỗng
-    max_tokens_plain: int = 4096
+    max_tokens_reasoning_retry: int = 16384 # Nâng lên nếu finish_reason='length' & content/tool_call bị cắt cụt
+    max_tokens_plain: int = 6144
     temperature_reasoning: float = 1.0      # API doc khuyến nghị 1.0 khi bật suy luận
     temperature_plain: float = 0.2          # Thấp để tăng độ chính xác trích xuất/JSON/code
 
-    # Quản lý ngữ cảnh & kích thước trajectory (giữ batch ZIP < 200 MB và tránh chạm 429)
-    max_tool_output_chars: int = 9_000      # Cắt gọn stdout/stderr của tool
+    # Quản lý ngữ cảnh & kích thước trajectory (tránh xóa nhầm quy chế/tài liệu khi ngữ cảnh còn nhỏ!)
+    max_tool_output_chars: int = 10_000     # Cắt gọn stdout/stderr quá dài của tool
     max_trajectory_obs_chars: int = 4_000   # Cắt gọn observation lưu trong trajectory.json
-    keep_recent_turns: int = 4              # Giữ nguyên văn 4 lượt gần nhất, nén lượt cũ hơn để tiết kiệm token
-    long_context_char_threshold: int = 140_000  # ~35K-45K token -> chuyển v-flash hoặc nén mạnh
+    keep_recent_turns: int = 5              # Giữ nguyên văn 5 lượt gần nhất khi cần nén (tiết kiệm token)
+    compact_trigger_chars: int = 50_000     # Bắt đầu nén lịch sử cũ khi ngữ cảnh > ~13K-15K token
+    long_context_char_threshold: int = 150_000  # ~40K-45K token -> nén mạnh hoặc chuyển v-flash (128K)
 
     # Retry khi gặp lỗi 429 / 5xx / timeout
     max_api_retries: int = 4
