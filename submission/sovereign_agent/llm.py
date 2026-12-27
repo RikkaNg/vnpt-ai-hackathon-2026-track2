@@ -85,6 +85,12 @@ class GlobalRatePacer:
         self._last_req_ts: float = 0.0
         self._global_cooldown_until: float = 0.0
         self._role_cooldown_until: dict[str, float] = {}
+        # Circuit breaker theo từng model (429/timeout kéo dài -> tạm khóa, đi thẳng model dự phòng)
+        self._role_circuit_until: dict[str, float] = {}
+        self._role_circuit_open_count: dict[str, int] = {}
+        self._role_circuit_tripped: dict[str, bool] = {}
+        self._role_fail_streak: dict[str, int] = {}
+        self._role_last_fail_ts: dict[str, float] = {}
 
     def _get_lock(self) -> asyncio.Lock:
         cur_loop = id(asyncio.get_running_loop())
@@ -117,11 +123,12 @@ class GlobalRatePacer:
                 0.5,
             )
         # Vòng 1 (nhiều task dùng chung API key đội): 20 req/phút, 200K tok/phút dùng chung.
-        # Không tự bóp cứng v-pro ở 42K (gây ngủ oan 45s/phút); chỉ giới hạn tổng 190K + phản ứng cooldown khi gặp 429 thật.
+        # Nới trần riêng cho v-pro gần bằng trần tổng (185K/190K) để ưu tiên giữ v-pro cho GUI/X11,
+        # tránh tràn sang v-swift/v-flash gây bấm lệch; tổng 190K + cooldown 429 vẫn bảo vệ gateway.
         return (
             19,
             190_000,
-            {"pro": 140_000, "swift": 140_000, "flash": 160_000},
+            {"pro": 185_000, "swift": 140_000, "flash": 160_000},
             1.5,
         )
 
@@ -137,6 +144,7 @@ class GlobalRatePacer:
         est_tokens: int,
         allow_spillover: bool,
         spill_if_wait_gt: float | None = None,
+        allow_circuit_spill: bool = True,
         deadline: float | None,
     ) -> tuple[ModelRole, int]:
         """Chờ nhịp an toàn & đặt trước est_tokens trong cửa sổ 60s; trả về (role, reservation_id)."""
@@ -163,16 +171,21 @@ class GlobalRatePacer:
                 elif self._tokens_in_window() + est_tokens > max_tpm and self._tok_events:
                     wait_sec = max(1.0, (self._tok_events[0][1] + 62.0) - now)
                 else:
-                    # 5. Kiểm tra trần token riêng từng model & cooldown từng model
+                    # 5. Kiểm tra trần token riêng từng model, cooldown & circuit breaker từng model
                     def _role_ready(cand: ModelRole) -> bool:
                         if now < self._role_cooldown_until.get(cand, 0.0):
+                            return False
+                        if now < self._role_circuit_until.get(cand, 0.0):
                             return False
                         used_r = self._tokens_in_window(cand)
                         return used_r + est_tokens <= role_caps.get(cand, max_tpm) or used_r == 0
 
                     def _role_wait(cand: ModelRole) -> float:
                         w_list: list[float] = []
-                        cd = self._role_cooldown_until.get(cand, 0.0) - now
+                        cd = max(
+                            self._role_cooldown_until.get(cand, 0.0),
+                            self._role_circuit_until.get(cand, 0.0),
+                        ) - now
                         if cd > 0:
                             w_list.append(cd)
                         role_ev = [ev[1] for ev in self._tok_events if ev[2] == cand]
@@ -181,12 +194,21 @@ class GlobalRatePacer:
                         return max(w_list) if w_list else 0.0
 
                     picked: ModelRole | None = None
+                    pref_circuit_open = (
+                        allow_circuit_spill
+                        and now < self._role_circuit_until.get(preferred_role, 0.0)
+                    )
                     if _role_ready(preferred_role):
                         picked = preferred_role
                     else:
                         pref_wait = _role_wait(preferred_role)
-                        can_spill_now = allow_spillover or (
-                            spill_if_wait_gt is not None and pref_wait > spill_if_wait_gt
+                        can_spill_now = (
+                            pref_circuit_open
+                            or allow_spillover
+                            or (
+                                spill_if_wait_gt is not None
+                                and pref_wait > spill_if_wait_gt
+                            )
                         )
                         if can_spill_now:
                             for cand in FALLBACK_ORDER[preferred_role]:
@@ -206,7 +228,11 @@ class GlobalRatePacer:
                     # Mọi ứng viên được phép đều đang sát trần hoặc cooldown -> chờ thời điểm sớm nhất mở khóa
                     candidates = (
                         list(FALLBACK_ORDER[preferred_role])
-                        if (allow_spillover or spill_if_wait_gt is not None)
+                        if (
+                            pref_circuit_open
+                            or allow_spillover
+                            or spill_if_wait_gt is not None
+                        )
                         else [preferred_role]
                     )
                     waits = [w for c in candidates if (w := _role_wait(c)) > 0]
@@ -253,7 +279,59 @@ class GlobalRatePacer:
             self._res_seq += 1
             self._tok_events.append([self._res_seq, now, role, tokens])
 
-    async def report_rate_limit(self, role: ModelRole, *, is_global: bool = False) -> None:
+    def _record_circuit_failure_locked(
+        self,
+        role: ModelRole,
+        now: float,
+        *,
+        threshold: int,
+        window_sec: float,
+        block_sec: float,
+        max_block_sec: float,
+    ) -> None:
+        """Ghi nhận lỗi model và mở/tái mở circuit breaker khi vượt ngưỡng."""
+        if now - self._role_last_fail_ts.get(role, 0.0) > window_sec:
+            self._role_fail_streak[role] = 0
+        self._role_fail_streak[role] = self._role_fail_streak.get(role, 0) + 1
+        self._role_last_fail_ts[role] = now
+
+        tripped = self._role_circuit_tripped.get(role, False)
+        circuit_until = self._role_circuit_until.get(role, 0.0)
+        reopen_count: int | None = None
+        if tripped:
+            # Circuit đang mở -> lỗi đến từ request in-flight cũ, không cần tăng cấp.
+            if now < circuit_until:
+                return
+            # Đã hết thời gian khóa (half-open) nhưng thử lại vẫn lỗi -> mở lại, tăng gấp đôi thời gian khóa.
+            reopen_count = self._role_circuit_open_count.get(role, 0) + 1
+        elif self._role_fail_streak[role] >= threshold:
+            reopen_count = 0
+
+        if reopen_count is None:
+            return
+
+        self._role_circuit_tripped[role] = True
+        self._role_circuit_open_count[role] = reopen_count
+        duration = min(block_sec * (2 ** min(reopen_count, 3)), max_block_sec)
+        self._role_circuit_until[role] = max(circuit_until, now + duration)
+        logger.warning(
+            "[LLM] Circuit breaker: tạm khóa %s trong %.0fs (lỗi liên tiếp=%d, lần mở=%d)",
+            role,
+            duration,
+            self._role_fail_streak[role],
+            reopen_count + 1,
+        )
+
+    async def report_rate_limit(
+        self,
+        role: ModelRole,
+        *,
+        is_global: bool = False,
+        circuit_threshold: int = 3,
+        circuit_window_sec: float = 120.0,
+        circuit_block_sec: float = 180.0,
+        circuit_max_block_sec: float = 900.0,
+    ) -> None:
         async with self._get_lock():
             now = time.monotonic()
             # Khóa nhẹ model vừa bị 429 trong 20s để các lượt khác không bắn bồi thêm
@@ -264,6 +342,43 @@ class GlobalRatePacer:
                 self._global_cooldown_until = max(
                     self._global_cooldown_until, now + 15.0
                 )
+            self._record_circuit_failure_locked(
+                role,
+                now,
+                threshold=circuit_threshold,
+                window_sec=circuit_window_sec,
+                block_sec=circuit_block_sec,
+                max_block_sec=circuit_max_block_sec,
+            )
+
+    async def report_role_error(
+        self,
+        role: ModelRole,
+        *,
+        circuit_threshold: int = 2,
+        circuit_window_sec: float = 120.0,
+        circuit_block_sec: float = 180.0,
+        circuit_max_block_sec: float = 900.0,
+    ) -> None:
+        """Ghi nhận lỗi timeout/5xx để mở circuit breaker nếu lặp lại liên tiếp."""
+        async with self._get_lock():
+            now = time.monotonic()
+            self._record_circuit_failure_locked(
+                role,
+                now,
+                threshold=circuit_threshold,
+                window_sec=circuit_window_sec,
+                block_sec=circuit_block_sec,
+                max_block_sec=circuit_max_block_sec,
+            )
+
+    async def report_success(self, role: ModelRole) -> None:
+        """Model gọi thành công -> xóa lỗi liên tiếp và đóng circuit breaker của model đó."""
+        async with self._get_lock():
+            self._role_fail_streak[role] = 0
+            self._role_circuit_tripped[role] = False
+            self._role_circuit_open_count[role] = 0
+            self._role_circuit_until.pop(role, None)
 
 
 # Thể hiện dùng chung duy nhất cho toàn bộ các task chạy song song trong 1 tiến trình
@@ -487,9 +602,10 @@ class LLMClient:
                     f"Chỉ còn {rem:.1f}s trước deadline, dừng gọi LLM."
                 )
 
-            # Chỉ chủ động tràn tải sớm (trước khi gặp lỗi) khi caller bật allow_proactive_spill (vd GUI/X11/khẩn cấp 45s)
-            # Với luồng CLI chính: ưu tiên giữ v-pro để đảm bảo độ chính xác nghiệp vụ, chỉ đổi model khi retry (attempt > 0)
-            allow_spill = allow_fallback and (allow_proactive_spill or attempt > 0)
+            # Retry (attempt > 0) được tràn ngay sang model dự phòng.
+            # Còn proactive spill chỉ xảy ra khi v-pro phải chờ vượt ngưỡng (mặc định 10s),
+            # KHÔNG tràn ngay lúc v-pro đang sẵn sàng — nhờ vậy giữ v-pro cho bước đọc/quyết định.
+            allow_spill = allow_fallback and attempt > 0
             spill_gt = (
                 self.config.pacer_spill_wait_threshold_sec
                 if (allow_fallback and allow_proactive_spill)
@@ -500,6 +616,7 @@ class LLMClient:
                 est_tokens=est_tokens,
                 allow_spillover=allow_spill,
                 spill_if_wait_gt=spill_gt,
+                allow_circuit_spill=allow_fallback,
                 deadline=deadline,
             )
             model_name = self.models.resolve(active_role)
@@ -539,6 +656,7 @@ class LLMClient:
                 response = await self._client.chat.completions.create(**kwargs)
                 result = self._parse_response(response, model_name)
                 await self.pacer.finalize_usage(res_id, active_role, result.total_tokens)
+                await self.pacer.report_success(active_role)
 
                 def _has_truncated_tool_call(tcs: list[dict[str, Any]]) -> bool:
                     for tc in tcs:
@@ -604,9 +722,15 @@ class LLMClient:
                     model_name,
                     consecutive_429,
                 )
-                # Báo pacer khóa nhẹ model vừa chạm 429; nếu 2 lần liên tiếp thì đặt cooldown chung 15s
+                # Báo pacer khóa nhẹ model vừa chạm 429; nếu 2 lần liên tiếp thì đặt cooldown chung 15s.
+                # Nếu cùng model bị 429 lặp lại qua nhiều bước -> mở circuit breaker để đi thẳng model dự phòng.
                 await self.pacer.report_rate_limit(
-                    active_role, is_global=(consecutive_429 >= 2)
+                    active_role,
+                    is_global=(consecutive_429 >= 2),
+                    circuit_threshold=self.config.role_circuit_429_threshold,
+                    circuit_window_sec=self.config.role_circuit_fail_window_sec,
+                    circuit_block_sec=self.config.role_circuit_block_sec,
+                    circuit_max_block_sec=self.config.role_circuit_max_block_sec,
                 )
                 if consecutive_429 >= 2:
                     wait = min(15.0 + random.uniform(1.0, 4.0), self.config.rate_limit_max_wait_sec)
@@ -635,6 +759,15 @@ class LLMClient:
                 )
                 if status is not None and 400 <= status < 500 and status != 429:
                     raise
+
+                # Timeout/5xx lặp lại trên cùng model -> mở circuit breaker để tránh mất 60s+ mỗi lần thử lại
+                await self.pacer.report_role_error(
+                    active_role,
+                    circuit_threshold=self.config.role_circuit_error_threshold,
+                    circuit_window_sec=self.config.role_circuit_fail_window_sec,
+                    circuit_block_sec=self.config.role_circuit_block_sec,
+                    circuit_max_block_sec=self.config.role_circuit_max_block_sec,
+                )
 
                 # Nếu timeout / lỗi server -> đổi model dự phòng ngay
                 if allow_fallback:

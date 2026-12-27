@@ -138,7 +138,7 @@ class HarnessConfig:
     reasoning_verify: ReasoningLevel = "low"        # Bước phân tích tài liệu/sửa lỗi/kiểm chứng cuối
 
     # Planner nhẹ có điều kiện (chỉ bật cho task CLI phức tạp; không tốn thêm bước cho task đơn giản/GUI)
-    planner_enabled: bool = True
+    planner_enabled: bool = False           # Tạm tắt: b0007 chưa cải thiện điểm và cộng ~10s/task
     planner_min_chars: int = 2200          # Đề dài -> cộng điểm phức tạp
     planner_long_chars: int = 3200         # Đề rất dài -> cộng thêm điểm
     planner_min_score: int = 3             # Bật khi đủ 3 tiêu chí (độ dài + nhiều file/đối chiếu/rà soát/nhiều đầu ra)
@@ -166,3 +166,11 @@ class HarnessConfig:
     # Retry khi gặp lỗi 429 / 5xx / timeout
     max_api_retries: int = 4
     rate_limit_max_wait_sec: float = 38.0
+
+    # Circuit breaker theo model: nếu một model (vd v-pro) bị 429/timeout liên tiếp,
+    # tạm khóa model đó và đi thẳng model dự phòng để không mất ~20s/bước do thử lại vô ích.
+    role_circuit_429_threshold: int = 3          # số lần 429 liên tiếp (trong cửa sổ) để mở circuit
+    role_circuit_error_threshold: int = 2        # số lần timeout/5xx liên tiếp để mở circuit
+    role_circuit_fail_window_sec: float = 120.0  # cửa sổ đếm lỗi liên tiếp
+    role_circuit_block_sec: float = 180.0        # khóa lần đầu 3 phút
+    role_circuit_max_block_sec: float = 900.0    # khóa tối đa 15 phút (tái phạm tăng gấp đôi)

@@ -50,6 +50,29 @@ def _detect_x11_task(instruction: str) -> bool:
     return "display=:99" in text or "xdotool" in text
 
 
+def _requires_output_file(instruction: str) -> bool:
+    """Đề có yêu cầu tường minh file cụ thể trong /app/output/ hay không."""
+    return bool(re.search(r"/app/output/[A-Za-z0-9_.-]+", instruction or ""))
+
+
+def _emergency_allowed_tool_names(
+    *, is_gui: bool, is_x11: bool, requires_output_file: bool
+) -> set[str]:
+    """Bộ tool tối giản ở mốc khẩn cấp.
+
+    Task X11 chỉ chấm qua ứng dụng (không yêu cầu /app/output/) phải giữ x11_screen để bấm
+    'Lưu đáp án', không ép write_file ghi sai chỗ. Task X11 có yêu cầu file output tường minh
+    (vd answer.json) vẫn được ghi file song song.
+    """
+    if is_gui:
+        return {"write_file", "finish"}
+    if is_x11:
+        if requires_output_file:
+            return {"x11_screen", "write_file", "run_shell", "run_harness_python", "finish"}
+        return {"x11_screen", "finish"}
+    return {"write_file", "run_shell", "run_harness_python", "finish"}
+
+
 _PLANNER_KEYWORD_GROUPS: tuple[tuple[str, ...], ...] = (
     (
         "nhiều thư mục",
@@ -367,6 +390,7 @@ class SovereignAgent(BaseAgent):
         deadline = start_ts + config.task_timeout_sec
         is_gui = _detect_gui_task(instruction)
         is_x11 = _detect_x11_task(instruction)
+        requires_output_file = _requires_output_file(instruction)
         max_steps = config.max_steps_gui if is_gui else config.max_steps_cli
 
         # Đọc thông tin kết nối model động (không bao giờ hardcode URL/key/thứ tự model)
@@ -414,11 +438,11 @@ class SovereignAgent(BaseAgent):
         tool_defs = executor.definitions()
         recorder.tool_definitions = tool_defs
 
-        # Bộ tool tối giản dùng khi chạm mốc khẩn cấp <= 45s (khóa đọc thêm, ép ghi output)
-        emergency_allowed = (
-            {"write_file", "finish"}
-            if is_gui
-            else {"write_file", "run_shell", "run_harness_python", "finish"}
+        # Bộ tool tối giản dùng khi chạm mốc khẩn cấp <= 60s (khóa đọc thêm; X11 giữ x11_screen để bấm lưu)
+        emergency_allowed = _emergency_allowed_tool_names(
+            is_gui=is_gui,
+            is_x11=is_x11,
+            requires_output_file=requires_output_file,
         )
         emergency_tool_defs = [
             td for td in tool_defs if (td.get("function") or {}).get("name") in emergency_allowed
@@ -435,7 +459,19 @@ class SovereignAgent(BaseAgent):
             if is_x11:
                 user_content += (
                     "\n\nĐây là **task phần mềm Desktop X11 (`DISPLAY=:99`)**: hãy gọi ngay `x11_screen()` "
-                    "để quan sát màn hình có lưới tọa độ đỏ, và gộp chuỗi thao tác vào mảng `actions` của `x11_screen`."
+                    "để quan sát màn hình có lưới tọa độ đỏ, và gộp chuỗi thao tác vào mảng `actions` của `x11_screen`.\n"
+                    "Quy tắc thao tác X11 chính xác:\n"
+                    "- Tọa độ click luôn là tọa độ gốc X11 1280x800 (số trên lưới đỏ; ảnh crop có ghi offset). "
+                    "Sau khi click chọn dòng/tab, kiểm tra kỹ tên/highlight đang chọn trước khi bấm Duyệt/Từ chối.\n"
+                    "- Điền form: click đúng ô đầu tiên rồi gõ tuần tự bằng Tab; mỗi trường chỉ gõ 1 lần. "
+                    "Muốn sửa 1 ô: click ô đó, key Control_L+a, BackSpace, type. KHÔNG gửi lại nguyên chuỗi type "
+                    "đã chạy (tool sẽ bỏ qua chuỗi lặp y hệt để tránh nối/ghi đè dữ liệu); sau khi bấm 'Lưu đáp án' "
+                    "chỉ chụp/kiểm tra form để xác nhận, không điền lại toàn bộ form.\n"
+                    "- Dropdown: click để mở, chọn bằng phím Home/Down/Up/Return (hoặc gõ chữ cái đầu) rồi xác nhận "
+                    "giá trị hiển thị trước khi bấm nút. Mục đã xử lý không sửa lại được.\n"
+                    "- Trước khi xử lý nhiều mục, ghi `update_brief` bảng quyết định (tên/mã -> duyệt hay từ chối + "
+                    "mã lý do) và theo dõi đã xử lý đủ mọi mục trong phạm vi, không sót/nhầm người. Gần hết giờ ưu tiên "
+                    "hoàn tất các mục còn lại trên app và ghi đúng số liệu thực tế vào `/app/output/answer.json`."
                 )
         else:
             user_content += (
@@ -484,22 +520,50 @@ class SovereignAgent(BaseAgent):
                 # Mốc 1: Nhắc chốt kết quả khi thời gian còn <= 120 giây
                 if not wrap_up_warned and remaining <= config.wrap_up_before_sec:
                     wrap_up_warned = True
-                    msg = (
-                        f"[CẢNH BÁO THỜI GIAN] Chỉ còn khoảng {int(remaining)} giây! "
-                        "Hãy hoàn thiện và ghi ngay mọi tệp đầu ra bắt buộc vào `/app/output/` "
-                        "rồi gọi `finish` để kiểm tra. Không để hết giờ mà thiếu file kết quả."
-                    )
+                    if is_x11 and not requires_output_file:
+                        msg = (
+                            f"[CẢNH BÁO THỜI GIAN] Chỉ còn khoảng {int(remaining)} giây! "
+                            "Hãy dùng `x11_screen` hoàn tất các thao tác còn lại và bấm nút 'Lưu đáp án' "
+                            "(hoặc phím Return) trên ứng dụng để lưu kết quả; bài này chỉ chấm qua ứng dụng, "
+                            "KHÔNG ghi file vào `/app/output/`. Sau đó gọi `finish` ngay."
+                        )
+                    elif is_x11:
+                        msg = (
+                            f"[CẢNH BÁO THỜI GIAN] Chỉ còn khoảng {int(remaining)} giây! "
+                            "Hãy dùng `x11_screen` xử lý nốt các mục còn lại trên ứng dụng, đồng thời ghi ngay "
+                            "mọi tệp đầu ra bắt buộc vào `/app/output/` đúng định dạng rồi gọi `finish`."
+                        )
+                    else:
+                        msg = (
+                            f"[CẢNH BÁO THỜI GIAN] Chỉ còn khoảng {int(remaining)} giây! "
+                            "Hãy hoàn thiện và ghi ngay mọi tệp đầu ra bắt buộc vào `/app/output/` "
+                            "rồi gọi `finish` để kiểm tra. Không để hết giờ mà thiếu file kết quả."
+                        )
                     messages.append({"role": "user", "content": msg})
                     recorder.add_system_step(msg)
 
-                # Mốc 2 (Khẩn cấp): Còn <= 45 giây -> khóa các tool đọc/khám phá mới, ép xuất kết quả tốt nhất ngay!
+                # Mốc 2 (Khẩn cấp): Còn <= 60 giây -> khóa tool đọc/khám phá mới, ép chốt kết quả đúng chỗ ngay!
                 if not emergency_wrap_up_warned and remaining <= config.emergency_wrap_up_sec:
                     emergency_wrap_up_warned = True
-                    emsg = (
-                        f"[KHẨN CẤP - CÒN {int(remaining)} GIÂY] Các công cụ đọc/khám phá mới đã TẠM KHÓA! "
-                        "Hãy NGAY LẬP TỨC dùng `write_file` (hoặc script ngắn) ghi toàn bộ kết quả tốt nhất hiện có "
-                        "vào `/app/output/` đúng định dạng đề bài rồi gọi `finish` ngay lập tức!"
-                    )
+                    if is_x11 and not requires_output_file:
+                        emsg = (
+                            f"[KHẨN CẤP - CÒN {int(remaining)} GIÂY] Các công cụ đọc/khám phá mới đã TẠM KHÓA! "
+                            "Hãy NGAY LẬP TỨC dùng `x11_screen` điền nốt form và bấm nút 'Lưu đáp án' "
+                            "(hoặc phím Return) trên ứng dụng; TUYỆT ĐỐI KHÔNG ghi `/app/output/` vì bài chỉ "
+                            "chấm qua ứng dụng. Sau đó gọi `finish` ngay lập tức!"
+                        )
+                    elif is_x11:
+                        emsg = (
+                            f"[KHẨN CẤP - CÒN {int(remaining)} GIÂY] Các công cụ đọc/khám phá mới đã TẠM KHÓA! "
+                            "Hãy NGAY LẬP TỨC dùng `x11_screen` xử lý nốt mục còn lại, ghi kết quả vào "
+                            "`/app/output/` đúng định dạng đề bài rồi gọi `finish` ngay lập tức!"
+                        )
+                    else:
+                        emsg = (
+                            f"[KHẨN CẤP - CÒN {int(remaining)} GIÂY] Các công cụ đọc/khám phá mới đã TẠM KHÓA! "
+                            "Hãy NGAY LẬP TỨC dùng `write_file` (hoặc script ngắn) ghi toàn bộ kết quả tốt nhất hiện có "
+                            "vào `/app/output/` đúng định dạng đề bài rồi gọi `finish` ngay lập tức!"
+                        )
                     messages.append({"role": "user", "content": emsg})
                     recorder.add_system_step(emsg)
 
@@ -569,9 +633,10 @@ class SovereignAgent(BaseAgent):
 
                 active_tools = emergency_tool_defs if emergency_wrap_up_warned else tool_defs
                 gui_max_tokens = (3072 if reasoning != "none" else 2048) if is_gui else None
-                # Chỉ cho tràn tải chủ động sang v-swift/v-flash ở chế độ khẩn cấp <=45s hoặc bước bấm GUI/X11 cơ học;
-                # còn luồng CLI chính giữ nguyên v-pro để tránh suy giảm độ chính xác khi viết code/tính toán nghiệp vụ
-                proactive_spill = emergency_wrap_up_warned or ((is_gui or is_x11) and reasoning == "none")
+                # Giữ v-pro cho cả CLI lẫn GUI/X11 ở bước đọc chứng từ/quyết định/thao tác (đặc biệt Vòng 2 pro 280K TPM).
+                # GUI/X11 chỉ được tràn sang v-swift/v-flash khi v-pro phải chờ > ngưỡng (10s) hoặc gặp lỗi/retry;
+                # không tràn ngay như trước. CLI thường giữ chặt v-pro, chỉ tràn khi khẩn cấp/retry.
+                proactive_spill = emergency_wrap_up_warned or is_gui or is_x11
 
                 # Gọi LLM (tự động xử lý ContextOverflowError bằng cách nén sâu hoặc chuyển v-flash)
                 try:
@@ -658,8 +723,9 @@ class SovereignAgent(BaseAgent):
                     tc_name = tc["name"]
                     tc_args = tc["arguments"]
                     step_sigs.append(f"{tc_name}:{tc_args[:160]}")
-                    # Chỉ ghim bảo vệ inspect_document (quy chế/bảng biểu); tránh ghim 30+ inspect_image làm phình prompt lên 55K token
-                    if tc_name == "inspect_document":
+                    # Ghim bảo vệ inspect_document (quy chế/bảng biểu) và bảng Map-Reduce batch_inspect_visual;
+                    # tránh ghim 30+ inspect_image lẻ làm phình prompt lên 55K token
+                    if tc_name in ("inspect_document", "batch_inspect_visual"):
                         protected_call_ids.add(tc_id)
 
                     messages.append(
@@ -683,7 +749,7 @@ class SovereignAgent(BaseAgent):
                         finished_ok = True
                     # Nếu vừa đọc quy chế/ảnh, gặp lỗi, rà soát finish phát hiện sai, hoặc màn hình đứng yên -> bật suy luận ở lượt kế tiếp
                     if (
-                        tc_name in ("inspect_document", "inspect_image")
+                        tc_name in ("inspect_document", "inspect_image", "batch_inspect_visual")
                         or ("exit_code=0" not in out.text and tc_name in ("run_shell", "run_harness_python"))
                         or "[LỖI" in out.text
                         or "[CHƯA THỂ KẾT THÚC" in out.text

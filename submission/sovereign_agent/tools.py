@@ -73,6 +73,11 @@ READ_ONLY_TOOLS = frozenset({"read_file", "inspect_document", "inspect_image"})
 
 EXCEL_ERRORS = ("#REF!", "#NAME?", "#VALUE!", "#N/A", "#DIV/0!", "#NUM!", "#NULL!", "Err:")
 
+# batch_inspect_visual: ảnh + PDF scan, giới hạn cứng/lần gọi để không đốt quota/thời gian
+VISUAL_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"})
+BATCH_VISUAL_MAX_ITEMS = 30
+BATCH_VISUAL_CONCURRENCY = 5
+
 
 def truncate_output(text: str, limit: int) -> str:
     """Cắt gọn văn bản dài nhưng giữ cả phần đầu và phần cuối (tránh mất traceback)."""
@@ -198,6 +203,8 @@ class ToolExecutor:
         self._dl_counter = 0
         self._last_gui_png_hash: str | None = None
         self._last_x11_png_hash: str | None = None
+        self._last_x11_type_sig: tuple[str, ...] | None = None
+        self._last_x11_type_ts: float = 0.0
         self._semantic_reviewed: bool = False
         self.brief_text: str = ""
         # Cache kết quả OCR/vision trong phạm vi 1 task để tránh gọi lại model tốn token.
@@ -205,6 +212,7 @@ class ToolExecutor:
         self._ocr_cache: dict[str, str] = {}
         self._ocr_md_path: dict[str, str] = {}
         self._uploaded_ocr_md: set[str] = set()
+        self._ocr_dir_ready: bool = False
         self._pdf_page_render_cache: dict[tuple[str, int, int], bytes] = {}
 
     def definitions(self) -> list[dict[str, Any]]:
@@ -445,6 +453,43 @@ class ToolExecutor:
             {
                 "type": "function",
                 "function": {
+                    "name": "batch_inspect_visual",
+                    "description": (
+                        "MAP-REDUCE ảnh/PDF scan hàng loạt trong 1 lượt gọi tool: quét tối đa 30 ảnh hoặc trang PDF scan "
+                        "(JPEG 1024px, v-swift song song 5 mục/lần, tự cache & chống AI Guard PII), trả về bảng tóm tắt "
+                        "1 dòng/file cho v-pro. Dùng khi có >=3 ảnh/PDF scan (vd trong /app/chia_se/ hoặc /app/backup/); "
+                        "sau đó chỉ gọi inspect_image (v-pro) để xác nhận file nghi vấn/quan trọng."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "paths": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Danh sách đường dẫn ảnh (.png/.jpg...) hoặc PDF; có thể truyền thư mục để tự quét "
+                                    "ảnh/PDF bên trong. Tối đa 30 mục/lần."
+                                ),
+                            },
+                            "question": {
+                                "type": "string",
+                                "description": (
+                                    "Câu hỏi/tiêu chí tóm tắt ngắn gọn áp dụng cho mọi file (vd loại tài liệu, mã, ngày, "
+                                    "phiên bản, trạng thái, dấu ✓/✗, cờ cần kiểm tra kỹ)."
+                                ),
+                            },
+                            "max_pages": {
+                                "type": "integer",
+                                "description": "Số trang đầu tối đa xử lý cho mỗi PDF (mặc định 1, tối đa 5).",
+                            },
+                        },
+                        "required": ["paths", "question"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "run_harness_python",
                     "description": (
                         "Chạy Python 3.12 trên harness (openpyxl, pymupdf, python-docx, PIL, bs4, lxml) với file tải về ở `in/...`, "
@@ -583,6 +628,8 @@ class ToolExecutor:
                 return await self._tool_inspect_document(args)
             if name == "inspect_image":
                 return await self._tool_inspect_image(args)
+            if name == "batch_inspect_visual":
+                return await self._tool_batch_inspect_visual(args)
             if name == "run_harness_python":
                 return await self._tool_run_harness_python(args)
             if name == "gui_screenshot" and self.is_gui_task:
@@ -629,7 +676,9 @@ class ToolExecutor:
             try:
                 local_md = self.tmp_dir / f"ocr_{md_name}"
                 local_md.write_text(f"<!-- {header} -->\n\n{text}\n", encoding="utf-8")
-                await self._exec("mkdir -p /tmp/_ocr_cache", timeout_sec=10)
+                if not self._ocr_dir_ready:
+                    await self._exec("mkdir -p /tmp/_ocr_cache", timeout_sec=10)
+                    self._ocr_dir_ready = True
                 await self.env.upload_file(local_md, md_path)
                 self._uploaded_ocr_md.add(md_path)
             except Exception as exc:
@@ -1043,21 +1092,35 @@ class ToolExecutor:
         question: str,
         crosscheck: bool = False,
         fast: bool = False,
+        max_image_side: int | None = None,
+        pii_safe: bool = False,
     ) -> str:
         # Chế độ lọc/OCR nhanh (fast=True): dùng JPEG 1200px nhẹ gấp 5x để tăng tốc gateway; đọc sâu giữ PNG 1600px sắc nét
         if fast and not crosscheck:
-            b64, mime = _encode_image_b64(img, max_side=1200, fmt="JPEG")
+            b64, mime = _encode_image_b64(
+                img, max_side=max_image_side or 1200, fmt="JPEG"
+            )
         else:
-            b64, mime = _encode_image_b64(img, max_side=1600, fmt="PNG")
+            b64, mime = _encode_image_b64(
+                img, max_side=max_image_side or 1600, fmt="PNG"
+            )
+        system_content = (
+            "Bạn là chuyên gia OCR & thẩm định chứng từ Việt Nam cực kỳ chính xác. "
+            "Đọc đúng từng chữ số, dấu chấm/phẩy phân cách hàng nghìn, số 0 ở đầu, ngày tháng, "
+            "dấu tiếng Việt, và kiểm tra thật kỹ con dấu đỏ / chữ ký nếu được hỏi. "
+            "Không đoán mò: nếu vùng nào mờ hãy nói rõ."
+        )
+        if pii_safe:
+            system_content = (
+                "Bạn là bộ phân tích tài liệu tuân thủ bảo mật. TUYỆT ĐỐI KHÔNG chép nguyên văn "
+                "số CCCD/CMND, số điện thoại, hộ chiếu, email, số tài khoản ngân hàng; chỉ ghi "
+                "CÓ/KHÔNG theo từng loại dữ liệu hoặc che dạng 079***123 nếu cần. "
+                "Với dấu tích ✓/✗, gạch ngang hủy bỏ, ngày tháng, mã tài liệu: đọc chính xác và ghi rõ."
+            )
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "Bạn là chuyên gia OCR & thẩm định chứng từ Việt Nam cực kỳ chính xác. "
-                    "Đọc đúng từng chữ số, dấu chấm/phẩy phân cách hàng nghìn, số 0 ở đầu, ngày tháng, "
-                    "dấu tiếng Việt, và kiểm tra thật kỹ con dấu đỏ / chữ ký nếu được hỏi. "
-                    "Không đoán mò: nếu vùng nào mờ hãy nói rõ."
-                ),
+                "content": system_content,
             },
             {
                 "role": "user",
@@ -1250,6 +1313,463 @@ class ToolExecutor:
         md_note = f" [md: {md_path}]" if md_path else ""
         return ToolOutput(
             text=f"Ảnh {path}{page_note} (gốc {orig_w}x{orig_h}{crop_note}){md_note}:\n{answer}"
+        )
+
+    @staticmethod
+    def _one_line_compact(text: str, limit: int = 220) -> str:
+        """Gộp mọi xuống dòng thành 1 dòng gọn cho bảng tóm tắt Map-Reduce."""
+        t = (text or "").strip()
+        if not t:
+            return "(trống)"
+        t = re.sub(r"```(?:json|text|markdown)?", " ", t, flags=re.IGNORECASE)
+        t = t.replace("```", " ")
+        t = re.sub(r"[\r\n\t]+", " ", t)
+        t = re.sub(r"\s+", " ", t).strip(" -•*")
+        t = t.replace("|", "/")
+        if len(t) > limit:
+            head = max(40, int(limit * 0.72))
+            tail = max(16, limit - head - 5)
+            t = t[:head].rstrip() + " ... " + t[-tail:].lstrip()
+        return t
+
+    @staticmethod
+    def _redact_pii_text(text: str) -> str:
+        """Che PII thô (CCCD/SĐT/hộ chiếu/email) để tránh AI Guard và không lộ dữ liệu nhạy cảm."""
+        if not text:
+            return text
+        out = re.sub(
+            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+            "[EMAIL]",
+            text,
+        )
+        out = re.sub(
+            r"(?<!\d)(?:\+?84|0)(?:3|5|7|8|9)(?:[ .-]?\d){8}(?!\d)",
+            "[SDT]",
+            out,
+        )
+        # CCCD 12 số, cho phép khoảng trắng/gạch/chấm phân cách
+        out = re.sub(r"(?<!\d)(?:\d[ .-]?){11}\d(?!\d)", "[CCCD]", out)
+        out = re.sub(r"\b[A-Z]\d{7,8}\b", "[HO_CHIEU]", out)
+        return out
+
+    @staticmethod
+    def _pdf_text_snippet(text: str, question: str) -> str:
+        """Tóm tắt nhanh trang PDF có text layer mà không tốn vision token."""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        terms = [
+            w.lower()
+            for w in re.findall(r"[\wÀ-ỹ]+", question or "", flags=re.UNICODE)
+            if len(w) >= 3
+        ][:12]
+        hits: list[str] = []
+        if terms:
+            for ln in lines:
+                low = ln.lower()
+                if any(t in low for t in terms):
+                    hits.append(ln)
+                    if len(hits) >= 4:
+                        break
+        chosen = " / ".join(hits) if hits else " / ".join(lines[:6])
+        return chosen[:600]
+
+    async def _expand_batch_visual_paths(self, raw_paths: list[str]) -> tuple[list[str], int]:
+        """Mở rộng thư mục/glob thành danh sách ảnh/PDF; đếm file không phải visual bị lọc."""
+        visual_exts = set(VISUAL_IMAGE_EXTS) | {".pdf"}
+        expanded: list[str] = []
+        dir_candidates: list[str] = []
+        filtered_nonvisual = 0
+
+        for p in raw_paths:
+            if any(ch in p for ch in "*?["):
+                rc, out, _ = await self._exec(
+                    f"ls -1d {p} 2>/dev/null | sort", timeout_sec=15
+                )
+                if rc == 0:
+                    for line in out.splitlines():
+                        fp = line.strip()
+                        if not fp:
+                            continue
+                        if Path(fp).suffix.lower() in visual_exts:
+                            expanded.append(fp)
+                        else:
+                            filtered_nonvisual += 1
+            elif p.endswith("/") or Path(p).suffix == "":
+                dir_candidates.append(p)
+            else:
+                expanded.append(p)
+
+        if dir_candidates:
+            cmds: list[str] = []
+            for p in dir_candidates:
+                p_clean = p.rstrip("/") or "/"
+                q = shlex.quote(p_clean)
+                cmds.append(
+                    f"if [ -d {q} ]; then find {q} -maxdepth 5 -type f 2>/dev/null | sort; "
+                    f"else echo {shlex.quote(p)}; fi"
+                )
+            rc, out, _ = await self._exec("; ".join(cmds), timeout_sec=20)
+            if rc == 0:
+                for line in out.splitlines():
+                    fp = line.strip()
+                    if not fp:
+                        continue
+                    if Path(fp).suffix.lower() in visual_exts:
+                        expanded.append(fp)
+                    else:
+                        filtered_nonvisual += 1
+
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for p in expanded:
+            if p not in seen:
+                seen.add(p)
+                deduped.append(p)
+        return deduped, filtered_nonvisual
+
+    async def _prepare_batch_visual_file(
+        self,
+        file_idx: int,
+        container_path: str,
+        *,
+        max_pages: int,
+        question: str,
+    ) -> list[dict[str, Any]]:
+        """Tải 1 file và tạo tối đa max_pages mục visual (ảnh hoặc trang PDF scan/text)."""
+        base: dict[str, Any] = {
+            "file_idx": file_idx,
+            "orig_path": container_path,
+            "page_no": None,
+            "img": None,
+            "text_summary": None,
+            "error": None,
+        }
+        try:
+            local = await self._download_to_tmp(container_path)
+        except Exception as exc:
+            return [{**base, "error": f"Không tải được file: {type(exc).__name__}: {str(exc)[:100]}"}]
+
+        ext = local.suffix.lower()
+        if ext in VISUAL_IMAGE_EXTS:
+            try:
+                img = Image.open(io.BytesIO(local.read_bytes())).copy()
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                return [{**base, "img": img}]
+            except Exception as exc:
+                return [{**base, "error": f"Không đọc được ảnh: {type(exc).__name__}: {str(exc)[:100]}"}]
+
+        if ext == ".pdf":
+            try:
+                import pymupdf as fitz
+
+                doc = fitz.open(local)
+                total_pages = len(doc)
+                if total_pages <= 0:
+                    doc.close()
+                    return [{**base, "error": "PDF không có trang nào"}]
+                items: list[dict[str, Any]] = []
+                for pno in range(1, min(total_pages, max_pages) + 1):
+                    page = doc[pno - 1]
+                    txt = (page.get_text("text") or "").strip()
+                    page_base = {**base, "page_no": pno}
+                    if len(txt) >= 40:
+                        items.append(
+                            {
+                                **page_base,
+                                "text_summary": self._pdf_text_snippet(txt, question),
+                            }
+                        )
+                    else:
+                        pix = page.get_pixmap(dpi=120)
+                        img = Image.open(io.BytesIO(pix.tobytes("png"))).copy()
+                        if img.mode not in ("RGB", "L"):
+                            img = img.convert("RGB")
+                        items.append({**page_base, "img": img})
+                doc.close()
+                return items
+            except Exception as exc:
+                return [{**base, "error": f"Không đọc/render được PDF: {type(exc).__name__}: {str(exc)[:100]}"}]
+
+        return [
+            {
+                **base,
+                "error": (
+                    f"Định dạng {ext or '(không rõ)'} không phải ảnh/PDF; "
+                    "hãy dùng inspect_document cho PDF text/Excel/DOCX."
+                ),
+            }
+        ]
+
+    async def _tool_batch_inspect_visual(self, args: dict[str, Any]) -> ToolOutput:
+        raw_paths_arg = args.get("paths")
+        if isinstance(raw_paths_arg, str):
+            raw_paths = [raw_paths_arg.strip()] if raw_paths_arg.strip() else []
+        elif isinstance(raw_paths_arg, list):
+            raw_paths = [str(p).strip() for p in raw_paths_arg if str(p).strip()]
+        else:
+            return ToolOutput(text="[LỖI] `paths` phải là mảng đường dẫn ảnh/PDF.")
+        question = str(args.get("question") or "").strip()
+        if not raw_paths:
+            return ToolOutput(text="[LỖI] Thiếu `paths` cho batch_inspect_visual.")
+        if not question:
+            return ToolOutput(text="[LỖI] Thiếu `question` cho batch_inspect_visual.")
+        try:
+            max_pages = max(1, min(5, int(args.get("max_pages", 1) or 1)))
+        except (TypeError, ValueError):
+            max_pages = 1
+
+        remaining = self.deadline - time.monotonic()
+        if remaining < 90.0:
+            return ToolOutput(
+                text=(
+                    f"[LỖI THỜI GIAN] Chỉ còn {remaining:.0f}s — không đủ thời gian chạy batch_inspect_visual. "
+                    "Hãy dùng inspect_image cho 1-2 file quan trọng nhất, hoặc ghi ngay kết quả hiện có rồi finish."
+                )
+            )
+
+        expanded, filtered_nonvisual = await self._expand_batch_visual_paths(raw_paths)
+        if not expanded:
+            return ToolOutput(
+                text=(
+                    "[LỖI] Không tìm thấy ảnh/PDF hợp lệ trong `paths`."
+                    + (
+                        f" (đã bỏ qua {filtered_nonvisual} file không phải ảnh/PDF; "
+                        "dùng inspect_document cho PDF text/Excel/DOCX)."
+                        if filtered_nonvisual
+                        else ""
+                    )
+                )
+            )
+
+        pii_blob = f"{self.instruction}\n{question}".lower()
+        pii_sensitive = bool(
+            re.search(
+                r"cccd|cmnd|căn cước|can cuoc|hộ chiếu|ho chieu|số điện thoại|so dien thoai|"
+                r"sđt|\bsdt\b|dữ liệu cá nhân|du lieu ca nhan|\bpii\b|email|"
+                r"tài khoản ngân hàng|tai khoan ngan hang|số tài khoản|so tai khoan",
+                pii_blob,
+            )
+        )
+        base_question = question[:1200]
+        if pii_sensitive:
+            base_question += (
+                "\n(LƯU Ý BẢO MẬT: TUYỆT ĐỐI KHÔNG chép nguyên văn số CCCD/CMND/SĐT/hộ chiếu/email/STK; "
+                "chỉ ghi CÓ/KHÔNG loại dữ liệu và che dạng 079***123 nếu cần.)"
+            )
+        per_file_question = (
+            base_question
+            + "\nTrả lời NGẮN GỌN trong ĐÚNG 1 DÒNG (tối đa 45 từ): nêu loại tài liệu, mã/tên/ngày/phiên bản/"
+            "trạng thái hoặc dấu ✓/✗ quan trọng; nếu mờ hoặc không chắc ghi rõ 'KHÔNG CHẮC CHẮN'."
+        )
+
+        # 1) Tải/render từng cụm 5 file, dừng cứng ở 30 mục visual
+        prepared: list[dict[str, Any]] = []
+        truncated_note = ""
+        for start in range(0, len(expanded), BATCH_VISUAL_CONCURRENCY):
+            if len(prepared) >= BATCH_VISUAL_MAX_ITEMS:
+                break
+            capacity = BATCH_VISUAL_MAX_ITEMS - len(prepared)
+            batch_paths = expanded[start : start + min(BATCH_VISUAL_CONCURRENCY, capacity)]
+            if not batch_paths:
+                break
+            prepared_groups = await asyncio.gather(
+                *(
+                    self._prepare_batch_visual_file(
+                        idx, p, max_pages=max_pages, question=question
+                    )
+                    for idx, p in enumerate(batch_paths, start=start)
+                )
+            )
+            for items in prepared_groups:
+                if len(prepared) >= BATCH_VISUAL_MAX_ITEMS:
+                    break
+                if not items:
+                    continue
+                allowed = BATCH_VISUAL_MAX_ITEMS - len(prepared)
+                if len(items) > allowed:
+                    kept_path = items[allowed - 1]["orig_path"] if allowed > 0 else items[0]["orig_path"]
+                    items = items[:allowed]
+                    truncated_note = (
+                        f"Đã cắt bớt trang của {kept_path} do giới hạn "
+                        f"{BATCH_VISUAL_MAX_ITEMS} mục/lượt."
+                    )
+                prepared.extend(items)
+
+        processed_file_ids = {item["file_idx"] for item in prepared}
+        unprocessed = [
+            p for idx, p in enumerate(expanded) if idx not in processed_file_ids
+        ]
+
+        # 2) Map: tra cache RAM trước, phần còn lại chạy v-swift song song 5 mục/lần
+        results: list[str | None] = [None] * len(prepared)
+        pending_by_key: dict[str, list[int]] = {}
+        cache_hits = 0
+        q_norm = re.sub(r"\s+", " ", per_file_question.strip().lower())
+        q_hash = hashlib.sha256(q_norm.encode("utf-8")).hexdigest()[:12]
+
+        for idx, item in enumerate(prepared):
+            if item.get("error"):
+                results[idx] = f"LỖI: {item['error']}"
+                continue
+            if item.get("text_summary"):
+                results[idx] = "[PDF-TEXT] " + self._one_line_compact(str(item["text_summary"]), 300)
+                continue
+            img = item.get("img")
+            if img is None:
+                results[idx] = "LỖI: không có dữ liệu ảnh"
+                continue
+            img_fp = f"{img.size[0]}x{img.size[1]}:{img.mode}:".encode("ascii") + img.tobytes()
+            img_hash = hashlib.sha256(img_fp).hexdigest()[:16]
+            cache_key = f"img:{img_hash}:{q_hash}:cc0_b1024"
+            item["_cache_key"] = cache_key
+            item["_md_name"] = f"img_{img_hash}_{q_hash}_b1024.md"
+            cached = self._ocr_cache.get(cache_key)
+            if cached is not None:
+                cache_hits += 1
+                results[idx] = cached
+            else:
+                pending_by_key.setdefault(cache_key, []).append(idx)
+
+        async def _run_vision_key(cache_key: str) -> tuple[str, str]:
+            first_idx = pending_by_key[cache_key][0]
+            item = prepared[first_idx]
+            try:
+                raw_ans = await self._vision_query(
+                    item["img"],
+                    question=per_file_question,
+                    crosscheck=False,
+                    fast=True,
+                    max_image_side=1024,
+                    pii_safe=pii_sensitive,
+                )
+                ans = self._redact_pii_text(raw_ans) if pii_sensitive else raw_ans
+                ans = (ans or "").strip() or "KHÔNG CHẮC CHẮN: model không trả nội dung"
+                md_path = await self._save_ocr_cache(
+                    cache_key,
+                    ans,
+                    item["_md_name"],
+                    (
+                        f"source={item['orig_path']} page={item.get('page_no')} batch=visual "
+                        f"pii_safe={pii_sensitive} question={question[:140]!r}"
+                    ),
+                )
+                return ans, md_path
+            except Exception as exc:
+                logger.warning("[BatchVisual] OCR lỗi %s: %s", item["orig_path"], exc)
+                return f"LỖI OCR: {type(exc).__name__}: {str(exc)[:120]}", ""
+
+        pending_keys = list(pending_by_key.keys())
+        for start in range(0, len(pending_keys), BATCH_VISUAL_CONCURRENCY):
+            chunk = pending_keys[start : start + BATCH_VISUAL_CONCURRENCY]
+            if self.deadline - time.monotonic() < 25.0:
+                for k in pending_keys[start:]:
+                    for i in pending_by_key[k]:
+                        results[i] = "BỎ QUA: gần hết thời gian — dùng inspect_image cho file trọng yếu."
+                break
+            outs = await asyncio.gather(*[_run_vision_key(k) for k in chunk])
+            for k, (ans, _md) in zip(chunk, outs):
+                for i in pending_by_key[k]:
+                    results[i] = ans
+
+        # 3) Reduce: 1 bảng tóm tắt 1 dòng/file cho v-pro, đủ ngắn để không bị nén mất
+        grouped: dict[int, list[int]] = {}
+        for idx, item in enumerate(prepared):
+            grouped.setdefault(int(item["file_idx"]), []).append(idx)
+        n_files = len(grouped)
+        limit_notes: list[str] = []
+        if truncated_note:
+            limit_notes.append(truncated_note)
+        if unprocessed:
+            limit_notes.append(
+                f"Còn {len(unprocessed)} file chưa xử lý do giới hạn "
+                f"{BATCH_VISUAL_MAX_ITEMS} mục/lượt — gọi lại batch_inspect_visual cho phần còn lại."
+            )
+        limit_note = (" " + " ".join(limit_notes)) if limit_notes else ""
+
+        all_paths = [prepared[idxs[0]]["orig_path"] for idxs in grouped.values()]
+        avg_path_len = min(90, max(24, sum(len(p) for p in all_paths) // max(1, n_files)))
+        approx_overhead = 900 + len(limit_note)
+        target_table_chars = min(
+            5800,
+            max(2500, self.config.max_tool_output_chars - approx_overhead),
+        )
+        line_budget = max(150, target_table_chars // max(1, n_files) - 8)
+        summary_limit = max(70, min(240, line_budget - avg_path_len - 4))
+
+        table_lines: list[str] = []
+        for file_no, (fidx, idxs) in enumerate(sorted(grouped.items()), start=1):
+            path = prepared[idxs[0]]["orig_path"]
+            multi = len(idxs) > 1
+            per_page_limit = max(60, summary_limit // len(idxs)) if multi else summary_limit
+            parts: list[str] = []
+            flags: list[str] = []
+            for idx in idxs:
+                item = prepared[idx]
+                res = results[idx] or "(không có kết quả)"
+                if pii_sensitive:
+                    res = self._redact_pii_text(res)
+                low_res = res.lower()
+                if (
+                    "không chắc" in low_res
+                    or "khong chac" in low_res
+                    or "không đọc được" in low_res
+                    or "khong doc duoc" in low_res
+                    or "mờ" in low_res
+                    or low_res.startswith(("lỗi", "bỏ qua"))
+                ):
+                    if "[CẦN ĐỌC LẠI]" not in flags:
+                        flags.append("[CẦN ĐỌC LẠI]")
+                if pii_sensitive and (
+                    any(tag in res for tag in ("[CCCD]", "[SDT]", "[EMAIL]", "[HO_CHIEU]"))
+                    or re.search(
+                        r"cccd|cmnd|hộ chiếu|ho chieu|sđt|số điện thoại|so dien thoai|"
+                        r"email|tài khoản|tai khoan",
+                        low_res,
+                    )
+                ):
+                    if "[NGHI PII]" not in flags:
+                        flags.append("[NGHI PII]")
+                res = self._one_line_compact(res, per_page_limit)
+                if multi and item.get("page_no"):
+                    res = f"p{item['page_no']}: {res}"
+                parts.append(res)
+            joined = " ; ".join(parts)
+            max_joined = summary_limit + (40 if multi else 0)
+            if len(joined) > max_joined:
+                joined = self._one_line_compact(joined, max_joined)
+            flag_prefix = ("".join(flags) + " ") if flags else ""
+            table_lines.append(f"[{file_no}] {path} | {flag_prefix}{joined}")
+
+        summary_text = "\n".join(table_lines)
+        summary_hash = hashlib.sha256(
+            (question + "\n" + summary_text).encode("utf-8")
+        ).hexdigest()[:10]
+        summary_md_path = await self._save_ocr_cache(
+            f"batch:{summary_hash}",
+            summary_text,
+            f"batch_{summary_hash}.md",
+            f"batch_inspect_visual files={n_files} question={question[:160]!r}",
+        )
+
+        filtered_note = (
+            f" | Bỏ qua {filtered_nonvisual} file không phải ảnh/PDF"
+            if filtered_nonvisual
+            else ""
+        )
+        header = (
+            "BẢNG TÓM TẮT VISUAL (MAP-REDUCE v-swift JPEG1024, song song 5/lần; 1 dòng/file)\n"
+            f"Đã xử lý {n_files} file/{len(prepared)} mục (tối đa {BATCH_VISUAL_MAX_ITEMS}/lượt) | "
+            f"cache={cache_hits}{filtered_note}{limit_note}\n"
+            + (f"File tóm tắt đầy đủ: {summary_md_path}\n" if summary_md_path else "")
+        )
+        footer = (
+            "\n[GHI CHÚ] Chỉ gọi inspect_image/inspect_document (v-pro) cho file ghi 'KHÔNG CHẮC CHẮN' "
+            "hoặc file trọng yếu; kết quả đã cache tại /tmp/_ocr_cache/*.md, không gọi lại cùng câu hỏi."
+        )
+        return ToolOutput(
+            text=truncate_output(
+                header + summary_text + footer, self.config.max_tool_output_chars
+            )
         )
 
     async def _tool_run_harness_python(self, args: dict[str, Any]) -> ToolOutput:
@@ -1455,6 +1975,48 @@ class ToolExecutor:
 
     def _normalize_gui_payload(self, raw_payload: dict[str, Any]) -> dict[str, Any]:
         payload = dict(raw_payload)
+        # Chuẩn hóa khóa bí danh model hay dùng: action/op/cmd/kind -> type
+        raw_type_val = payload.get("type")
+        if not isinstance(raw_type_val, str) or not raw_type_val.strip():
+            for alias in ("action", "op", "cmd", "kind"):
+                alias_val = payload.get(alias)
+                if isinstance(alias_val, str) and alias_val.strip():
+                    payload["type"] = alias_val.strip()
+                    break
+        for alias in ("action", "op", "cmd", "kind"):
+            payload.pop(alias, None)
+
+        raw_type = str(payload.get("type", "") or "").strip().lower()
+        norm_type = re.sub(r"[\s-]+", "_", raw_type)
+        type_alias_map = {
+            "click": "click",
+            "left_click": "click",
+            "single_click": "click",
+            "tap": "click",
+            "double_click": "double_click",
+            "doubleclick": "double_click",
+            "double": "double_click",
+            "right_click": "right_click",
+            "rightclick": "right_click",
+            "context_click": "right_click",
+            "type": "type",
+            "input": "type",
+            "write": "type",
+            "typing": "type",
+            "text": "type",
+            "key": "key",
+            "press": "key",
+            "keypress": "key",
+            "hotkey": "key",
+            "shortcut": "key",
+            "scroll": "scroll",
+            "drag": "drag",
+            "wait": "wait",
+            "sleep": "wait",
+        }
+        if norm_type:
+            payload["type"] = type_alias_map.get(norm_type, norm_type)
+
         # Chuẩn hóa tọa độ/số nguyên: sửa lỗi model đôi khi truyền list 1 phần tử như x=[531] hoặc float
         for coord_k in ("x", "y", "x1", "y1", "x2", "y2", "dy", "dx", "ms"):
             if coord_k in payload:
@@ -1564,51 +2126,156 @@ class ToolExecutor:
     # ------------------------------------------------------------------
 
     async def _tool_x11_screen(self, args: dict[str, Any]) -> ToolOutput:
-        actions = args.get("actions") or []
+        raw_actions = args.get("actions")
+        if raw_actions is None:
+            actions: list[Any] = []
+        elif isinstance(raw_actions, dict):
+            actions = [raw_actions]
+        elif isinstance(raw_actions, list):
+            actions = raw_actions
+        else:
+            return ToolOutput(
+                text="[LỖI THAO TÁC X11] `actions` phải là mảng object JSON (mỗi thao tác có khóa `type`)."
+            )
         crop_box = args.get("crop_box")
         grid = bool(args.get("grid", True))
-        wait_after = min(float(args.get("wait_after_sec", 0.5)), 5.0)
+        try:
+            wait_after = min(max(float(args.get("wait_after_sec", 0.5)), 0.0), 5.0)
+        except (TypeError, ValueError):
+            wait_after = 0.5
+
+        normalized_acts: list[dict[str, Any] | None] = [
+            self._normalize_gui_payload(raw_act) if isinstance(raw_act, dict) else None
+            for raw_act in actions[:40]
+        ]
+        typing_seq_sig: tuple[str, ...] | None = None
+        norm_types = [
+            str(a.get("type", "")).lower().strip()
+            for a in normalized_acts
+            if a is not None
+        ]
+        if (
+            norm_types
+            and len(norm_types) == len(normalized_acts)
+            and "type" in norm_types
+            and all(t in ("type", "key", "wait") for t in norm_types)
+        ):
+            typing_seq_sig = tuple(
+                json.dumps(a, ensure_ascii=False, sort_keys=True)
+                for a in normalized_acts
+                if a is not None
+            )
+        dup_typing = bool(
+            typing_seq_sig
+            and self._last_x11_type_sig == typing_seq_sig
+            and (time.monotonic() - self._last_x11_type_ts) <= 300.0
+        )
 
         cmds: list[str] = []
-        if isinstance(actions, list):
-            for raw_act in actions[:40]:
-                if not isinstance(raw_act, dict):
-                    continue
-                act = self._normalize_gui_payload(raw_act)
-                atype = str(act.get("type", "")).lower().strip()
-                if atype == "click":
-                    x, y = int(act.get("x", 0)), int(act.get("y", 0))
-                    cmds.append(f"DISPLAY=:99 xdotool mousemove --sync {x} {y} click 1")
-                elif atype == "double_click":
-                    x, y = int(act.get("x", 0)), int(act.get("y", 0))
-                    cmds.append(f"DISPLAY=:99 xdotool mousemove --sync {x} {y} click --repeat 2 --delay 80 1")
-                elif atype == "right_click":
-                    x, y = int(act.get("x", 0)), int(act.get("y", 0))
-                    cmds.append(f"DISPLAY=:99 xdotool mousemove --sync {x} {y} click 3")
+        invalid: list[str] = []
+        for idx, act in enumerate(normalized_acts, start=1):
+            if act is None:
+                invalid.append(f"#{idx} không phải object")
+                continue
+            atype = str(act.get("type", "")).lower().strip()
+            try:
+                if atype in ("click", "double_click", "right_click"):
+                    if "x" not in act or "y" not in act:
+                        invalid.append(f"#{idx} {atype} thiếu x/y")
+                        continue
+                    x, y = int(act.get("x")), int(act.get("y"))
+                    if atype == "click":
+                        cmds.append(f"DISPLAY=:99 xdotool mousemove {x} {y} click 1")
+                    elif atype == "double_click":
+                        cmds.append(
+                            f"DISPLAY=:99 xdotool mousemove {x} {y} click --repeat 2 --delay 80 1"
+                        )
+                    else:
+                        cmds.append(f"DISPLAY=:99 xdotool mousemove {x} {y} click 3")
                 elif atype == "key":
-                    k = str(act.get("key") or "+".join(act.get("keys") or [])).strip()
-                    if k:
-                        cmds.append(f"DISPLAY=:99 xdotool key --clearmodifiers {shlex.quote(k)}")
+                    raw_keys = act.get("keys")
+                    if isinstance(raw_keys, list):
+                        k = "+".join(str(v).strip() for v in raw_keys if str(v).strip())
+                    else:
+                        k = str(act.get("key") or "").strip()
+                    if not k:
+                        invalid.append(f"#{idx} key thiếu key/keys")
+                        continue
+                    cmds.append(f"DISPLAY=:99 xdotool key --clearmodifiers {shlex.quote(k)}")
                 elif atype == "type":
-                    txt = str(act.get("text", ""))
+                    if "text" not in act:
+                        invalid.append(f"#{idx} type thiếu text")
+                        continue
+                    txt = str(act.get("text") or "")
                     cmds.append(f"DISPLAY=:99 xdotool type --delay 20 -- {shlex.quote(txt)}")
                 elif atype == "scroll":
                     x, y = int(act.get("x", 640)), int(act.get("y", 400))
                     dy = int(act.get("dy", 5))
                     btn = 5 if dy > 0 else 4
                     rep = max(1, min(15, abs(dy)))
-                    cmds.append(f"DISPLAY=:99 xdotool mousemove --sync {x} {y} click --repeat {rep} --delay 40 {btn}")
+                    cmds.append(
+                        f"DISPLAY=:99 xdotool mousemove {x} {y} click --repeat {rep} --delay 40 {btn}"
+                    )
+                elif atype == "drag":
+                    if not all(k in act for k in ("x1", "y1", "x2", "y2")):
+                        invalid.append(f"#{idx} drag thiếu x1/y1/x2/y2")
+                        continue
+                    x1, y1 = int(act.get("x1")), int(act.get("y1"))
+                    x2, y2 = int(act.get("x2")), int(act.get("y2"))
+                    cmds.append(
+                        f"DISPLAY=:99 xdotool mousemove {x1} {y1} mousedown 1 "
+                        f"mousemove {x2} {y2} mouseup 1"
+                    )
                 elif atype == "wait":
-                    sec = min(5.0, max(0.05, float(act.get("ms", 300)) / 1000.0))
+                    if "ms" in act:
+                        sec = float(act.get("ms")) / 1000.0
+                    elif "seconds" in act:
+                        sec = float(act.get("seconds"))
+                    else:
+                        sec = 0.3
+                    sec = min(5.0, max(0.05, sec))
                     cmds.append(f"sleep {sec:.2f}")
+                else:
+                    invalid.append(f"#{idx} type={atype or '(trống)'} không hỗ trợ")
+            except (TypeError, ValueError) as exc:
+                invalid.append(f"#{idx} tham số lỗi: {exc}")
+
+        if actions and not cmds:
+            err_summary = "; ".join(invalid[:6]) or "không có thao tác hợp lệ"
+            return ToolOutput(
+                text=(
+                    f"[LỖI THAO TÁC X11] Không tạo được lệnh xdotool hợp lệ nào từ `actions` "
+                    f"({len(actions)} phần tử): {err_summary}. KHÔNG có thao tác nào được thực hiện. "
+                    "Dùng khóa `type` cho từng action; loại hỗ trợ: click/double_click/right_click {x,y}; "
+                    "key {key|keys}; type {text}; scroll {x,y,dy}; drag {x1,y1,x2,y2}; wait {ms}. "
+                    'Ví dụ: {"actions":[{"type":"click","x":850,"y":580},'
+                    '{"type":"type","text":"..."},{"type":"key","key":"Tab"}]}'
+                )
+            )
 
         act_report = ""
+        if invalid:
+            act_report += (
+                f"[CẢNH BÁO] Bỏ qua {len(invalid)} thao tác X11 không hợp lệ: "
+                + "; ".join(invalid[:4])
+                + "\n"
+            )
+        if dup_typing and cmds:
+            act_report += (
+                "[CẢNH BÁO] Chuỗi gõ phím giống hệt lần vừa chạy — đã BỎ QUA để tránh nối/ghi đè dữ liệu. "
+                "Hãy kiểm tra form bằng crop_box vùng form; muốn sửa 1 ô: click đúng ô đó, key Control_L+a, "
+                "BackSpace rồi mới type; KHÔNG gửi lại nguyên chuỗi type.\n"
+            )
+            cmds = []
         if cmds:
             full_cmd = " && ".join(cmds) + (f" && sleep {wait_after:.2f}" if wait_after > 0 else "")
             rc_a, out_a, err_a = await self._exec(full_cmd, timeout_sec=30)
-            act_report = f"X11 actions ({len(cmds)} lệnh) -> rc={rc_a} {err_a.strip()}\n"
+            act_report += f"X11 actions ({len(cmds)} lệnh) -> rc={rc_a} {err_a.strip()}\n"
             if rc_a != 0:
-                return ToolOutput(text=act_report + out_a)
+                return ToolOutput(text=act_report + out_a + (("\n" + err_a) if err_a.strip() else ""))
+            if typing_seq_sig and not dup_typing:
+                self._last_x11_type_sig = typing_seq_sig
+                self._last_x11_type_ts = time.monotonic()
         elif wait_after > 0:
             await asyncio.sleep(wait_after)
 
@@ -1652,7 +2319,10 @@ class ToolExecutor:
             if max(img.size) < 900:
                 img = img.resize((img.size[0] * 2, img.size[1] * 2), Image.Resampling.LANCZOS)
                 scale_x, scale_y = 2.0, 2.0
-            note = f"Ảnh zoom X11 vùng ({x1},{y1})..({x2},{y2}) trên gốc {w}x{h}"
+            note = (
+                f"Ảnh zoom X11 vùng ({x1},{y1})..({x2},{y2}) trên gốc {w}x{h}; "
+                f"lưới đỏ ghi TỌA ĐỘ GỐC X11 (click dùng trực tiếp số trên lưới; nếu tự tính thì +({x1},{y1}))"
+            )
 
         if grid:
             step = 50 if crop_box else 100
