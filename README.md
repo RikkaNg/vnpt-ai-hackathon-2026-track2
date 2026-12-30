@@ -25,7 +25,8 @@ Harness AI Agent tự chủ (`sovereign_agent.agent:SovereignAgent`) xây dựng
 | `b0001`–`b0003` | `v0.1.0` | 25–26/12 | Chạy thử (3–6 task) | ~398s | ~2.6M | Chủ yếu `v-pro` | — | Phát hiện lỗi đọc ảnh lặp bước, thiếu điều tiết rate-limit 429 và thiếu hỗ trợ X11. |
 | `b0004` (`batch_b0004.zip`) | `v0.2.0` | 26/12 | **57 / 100** | 436s | 29.75M | `pro` 17.31M · `swift` 8.29M · `flash` 4.15M | *(Cập nhật từ Portal)* | Batch đủ 100 task đầu tiên; còn 43 task chạm `budget_exceeded`/`deadline` (chủ yếu `d4`, `d5`, `d1` tồn kho & GUI). |
 | `b0006` (`batch_b0006.zip`) | `v0.2.5` | 26–27/12 | **96 / 100** | **363s** | 40.31M | `pro` 28.05M · `swift` 10.53M · `flash` 1.73M | *(Cập nhật từ Portal)* | **Bước nhảy lớn (+39 task xong, giảm 73s/task):** `d1`, `d2`, `d4`, `d6` đạt **100%** xong (`17/17`, `17/17`, `16/16`, `17/17`), `d5` 15/16, `d3` 14/17. Chỉ còn 4 task chạm timeout. |
-| `b0007` *(đang chạy)* | `v0.3.0` | 27/12 | 73 / 79 đã chạy | 378s | 28.82M | `pro` 16.92M · `swift` 10.53M · `flash` 1.37M | *(Đang chạy)* | Áp dụng `v0.3.0` (Planner có điều kiện, `reasoning_execution="low"` cho CLI, OCR cache, semantic review). |
+| `b0007` (`batch_b0007.zip`) | `v0.3.0` | 27/12 | **94 / 100** | 379s | 36.79M | `pro` 21.81M · `swift` 13.34M · `flash` 1.64M | **67.1** | Áp dụng `v0.3.0` (Planner có điều kiện, `reasoning_execution="low"` cho CLI, OCR cache, semantic review); `d2`/`d5`/`d6` đạt 100% xong. |
+| `b0014` (`batch_b0014.zip`) | `v0.3.0+` | 27–28/12 | **96 / 100** | **357s** | **36.11M** | `pro` 21.34M · `swift` 12.67M · `flash` 2.10M | **72.7** | **Mốc cao nhất (+5.6 điểm vs `b0007`):** bổ sung circuit breaker theo model, tắt Planner mặc định (-10s/task), nâng cấp `tools.py`; `d1` (17/17), `d2` (17/17), `d4` (16/16), `d6` (17/17) đạt **100%**, `d3` 15/17, `d5` 14/16. |
 
 ### 3. Nhật ký nâng cấp chính (`v0.1.0` → `v0.3.0`)
 
@@ -44,6 +45,9 @@ Harness AI Agent tự chủ (`sovereign_agent.agent:SovereignAgent`) xây dựng
   - Giữ `reasoning_execution = "low"` trên luồng CLI (`v-pro`) để giảm sai sót khi viết script/áp quy chế; chỉ tràn tải chủ động sang `v-swift`/`v-flash` ở chế độ khẩn cấp hoặc bước GUI/X11 cơ học.
   - **Tự rà soát ngữ nghĩa (`_semantic_review`)** tối đa 1 lần trước khi `finish()` (khi còn >75s) để bắt lỗi thiếu trường/sai quy chế.
   - Nén ngữ cảnh bảo vệ kết quả `inspect_document` (quy chế/bảng biểu) và chỉ nén khi lịch sử vượt ngưỡng, kèm công cụ theo dõi tiến độ theo domain [submission_tools/check_job.py](submission_tools/check_job.py).
+- **`v0.3.0+` (27–28/12) — Tối ưu ổn định & đạt 72.7 điểm Public (`b0014`, 96/100 hoàn thành, TB 357s):**
+  - Bổ sung **circuit breaker theo model** trong `llm.py` & `config.py` (tự khóa tạm 3–15 phút nếu 1 model gặp 429/timeout liên tiếp để đi thẳng model dự phòng, tránh mất ~20s/bước thử lại vô ích).
+  - Tắt mặc định Planner (`planner_enabled = False`) sau đánh giá trên `b0007` giúp tiết kiệm ~10s/task, kết hợp nâng cấp bộ công cụ trong `tools.py` và đồng bộ 100% SHA-256 giữa `kit/sovereign_agent/` và `submission/sovereign_agent/`.
 
 ---
 
